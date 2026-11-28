@@ -201,6 +201,15 @@ code {
   border-bottom: 1px solid var(--border);
 }
 
+/* boot screens (BackendUnavailable / FirstRun): centered pre-app card */
+.boot-screen { max-width: 560px; margin: 12vh auto 0; padding: 0 20px; }
+
+/* topbar mode indicator: green "live" dot in real mode (demo shows a badge) */
+.live-dot {
+  width: 8px; height: 8px; border-radius: 999px; background: var(--ok);
+  display: inline-block; box-shadow: 0 0 0 3px var(--ok-soft);
+}
+
 /* primitives */
 .card {
   background: var(--panel); border: 1px solid var(--border);
@@ -352,3 +361,103 @@ label.fld {
 
 .filters { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; }
 .filters select, .filters input { width: auto; min-width: 140px; }
+
+/* settings screen */
+.def-hint {
+  font-family: var(--font-mono);
+  font-size: 0.62rem;
+  color: var(--light);
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  font-weight: 500;
+}
+input[type="range"]:disabled { opacity: 0.4; }
+
+/* ── Pipeline strip: compact global stepper under the topbar ─────────── */
+.pipeline-strip {
+  display: flex; gap: 4px; flex-wrap: wrap; align-items: center;
+  padding: 7px 28px; border-bottom: 1px solid var(--border);
+  background: var(--bg-soft);
+}
+.strip-step {
+  display: inline-flex; align-items: center; gap: 6px;
+  font-family: var(--font-mono); font-size: 0.64rem; text-transform: uppercase;
+  letter-spacing: 0.1em; color: var(--muted); text-decoration: none;
+  padding: 3px 8px; border: 1px solid transparent; transition: color 0.15s;
+}
+.strip-step:hover { color: var(--accent); text-decoration: none; }
+.strip-step .n {
+  width: 16px; height: 16px; border-radius: 999px; flex: none;
+  border: 1px solid var(--border); background: var(--panel);
+  display: inline-flex; align-items: center; justify-content: center; font-size: 0.6rem;
+}
+.strip-step.done { color: var(--ok); }
+.strip-step.done .n { border-color: var(--ok); color: var(--ok); background: var(--ok-soft); }
+.strip-step.active {
+  color: var(--accent); border-color: var(--accent-soft); background: var(--accent-soft); font-weight: 700;
+}
+.strip-step.active .n { border-color: var(--accent); color: var(--accent); background: var(--panel); }
+.strip-sep { color: var(--light); font-size: 0.6rem; }
+
+/* ── Stage sections: numbered steps of a guided flow (Your data screen) ── */
+.stage-num {
+  width: 26px; height: 26px; border-radius: 999px; flex: none;
+  border: 1px solid var(--border); background: var(--field);
+  display: inline-flex; align-items: center; justify-content: center;
+  font-family: var(--font-mono); font-weight: 700; font-size: 0.78rem;
+}
+.stage-done .stage-num { background: var(--ok-soft); border-color: var(--ok); color: var(--ok); }
+.stage-active .stage-num { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+.stage-sub { font-size: 0.82rem; color: var(--muted); }
+
+/* ── Hint: small "?" with a CSS-only tooltip ──────────────────────────── */
+.tip {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 14px; height: 14px; margin-left: 4px; border-radius: 999px; flex: none;
+  border: 1px solid var(--border); color: var(--muted); background: var(--panel);
+  font-family: var(--font-mono); font-size: 0.6rem; cursor: help;
+  position: relative; vertical-align: middle;
+}
+.tip:hover, .tip:focus { color: var(--accent); border-color: var(--accent); outline: none; }
+.tip::after {
+  content: attr(data-tip);
+  position: absolute; left: 50%; transform: translateX(-50%); bottom: calc(100% + 8px);
+  background: var(--text); color: var(--bg);
+  padding: 6px 10px; width: max-content; max-width: 280px; white-space: normal;
+  font-family: var(--font-serif); font-size: 0.74rem; line-height: 1.4;
+  letter-spacing: normal; text-transform: none;
+  border-radius: 2px; opacity: 0; pointer-events: none; transition: opacity 0.12s; z-index: 30;
+}
+.tip:hover::after, .tip:focus::after { opacity: 1; }
+
+/* ── Link-based tabs inside .segmented (Test cases screen tabs, etc.) ─── */
+.segmented a {
+  background: var(--panel); color: var(--muted); padding: 7px 16px;
+  font-size: 0.86rem; text-decoration: none; transition: color 0.15s, background 0.15s;
+}
+.segmented a.on { background: var(--accent-soft); color: var(--accent); font-weight: 700; }
+.segmented a:hover:not(.on) { color: var(--accent); }
+
+/* ── Home hero: the "what should I do next" card ──────────────────────── */
+.hero {
+  border: 1px solid var(--accent-soft); background: var(--accent-soft);
+  padding: 18px; margin-bottom: 16px;
+}
+.hero .hero-kicker {
+  font-family: var(--font-mono); font-size: 0.62rem; text-transform: uppercase;
+  letter-spacing: 0.18em; color: var(--accent); margin-bottom: 6px;
+}
+.hero h2 { margin: 0 0 4px; }
+
+/* ── Keyboard shortcut chips (Review queue) ───────────────────────────── */
+.kbd {
+  font-family: var(--font-mono); font-size: 0.68rem;
+  border: 1px solid var(--border); background: var(--field);
+  padding: 1px 6px; border-radius: 2px; color: var(--muted);
+}
+
+/* selected card highlight for keyboard-driven review */
+.card.selected { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
+
+/* Home pipeline rows are <Link>s styled as rows — give them a hover affordance */
+a.stage-done:hover, a.stage-active:hover, a[class*="stage-"]:hover { color: var(--accent); }

@@ -1,6 +1,8 @@
 // API layer: typed client with HTTP + demo (mock) implementations.
-// At startup we probe the API; if unreachable we swap in the mock client
-// (demo mode) so the SPA works standalone.
+// Mode selection is explicit, never silent: VITE_DEMO=1 forces the mock client
+// (standalone demo build); otherwise the API is probed at startup — reachable
+// → real client, unreachable → the app shows BackendUnavailable and NO demo
+// data is substituted.
 
 const BASE = (import.meta.env.VITE_API_URL as string | undefined)?.replace(/\/$/, "") || "/api";
 
@@ -13,7 +15,14 @@ export interface Project {
 
 export interface Seed {
   id: string;
+  /** Display label: anonymized-text preview once anonymization has run,
+   * otherwise a "pending anonymization" placeholder (raw text is never
+   * returned by the API). Demo sources keep their upload filename. */
   name: string;
+  /** Raw text is no longer exposed by the backend; present only in demo mocks. */
+  text?: string | null;
+  /** Anonymized view — null until the anonymize job has run. */
+  anon_text: string | null;
   kind: "csv" | "jsonl" | "text" | "connector";
   count: number;
   pii_status: "scanned" | "anonymized" | "pending";
@@ -57,10 +66,12 @@ export interface ResponseSpec {
 }
 
 export interface Assertion {
-  scorer: "regex" | "llm_judge";
+  scorer: "regex" | "llm_judge" | "length";
   pattern?: string;
   negate?: boolean;
   criterion?: string;
+  /** length assertions carry the char budget (spec_compiler "format" source) */
+  max_chars?: number;
   source?: string;
 }
 
@@ -87,12 +98,40 @@ export interface TestCase {
   testset_id?: string;
 }
 
+/** A testset pins an explicit list of case ids — the backend returns exactly
+ * {id, name, description, case_ids}; everything else (counts) is derived
+ * client-side from case_ids.length. */
 export interface Testset {
   id: string;
   name: string;
+  description: string;
+  case_ids: string[];
+}
+
+/** A malformed or duplicate upload row — kept and surfaced, never silently dropped. */
+export interface Reject {
+  id: string;
+  source: string;
+  row_index: number;
+  reason: string;
+  raw_excerpt: string;
   created_at: string;
-  spec_version: number;
-  counts: { total: number; approved: number; rejected: number; pending: number };
+}
+
+export type ExportFormat = "jsonl" | "csv" | "deepeval" | "promptfoo";
+
+/** POST /v1/projects/{pid}/testsets/{tid}/exports?format=… response. */
+export interface ExportResult {
+  filename: string;
+  content: string;
+  media_type: string;
+}
+
+/** Token/call accounting returned by GET /v1/jobs/{id} once a job finishes. */
+export interface JobUsage {
+  prompt_tokens: number;
+  completion_tokens: number;
+  llm_calls: number;
 }
 
 export interface Job {
@@ -102,26 +141,259 @@ export interface Job {
   progress: { done: number; total: number };
   error?: string;
   result?: Record<string, unknown>;
+  usage?: JobUsage;
+  /** Which LLM path a generation job used (GET /v1/jobs/{id}): "byok" — the
+   * caller's own key, "server" — the operator's server-side key, "off" — no
+   * key anywhere → deterministic drafts. Generation jobs only. */
+  llm_mode?: "byok" | "server" | "off";
+}
+
+/** BYOK (bring-your-own-key) — the user's own OpenRouter access, entered on
+ * the Generate screen. `api_key` lives only in the user's browser (see the
+ * localStorage helpers below): it is sent with each generation job, encrypted
+ * at rest with the job config by the backend, and never returned or logged.
+ * `model` is optional — empty means the server's default model. */
+export interface LLMAccess {
+  api_key: string;
+  model: string;
 }
 
 export interface GenerationConfig {
   name: string;
-  mode: "single_turn" | "multi_turn";
+  /** multi-turn is a documented deferral — the backend 422s on other values */
+  mode: "single_turn";
   count: number;
   messiness: "mild" | "moderate" | "heavy";
   cmd: number;
   register: string;
   seed?: number;
+  /** seeded from project settings; job-level values win */
+  use_llm?: boolean;
+  variant_mode?: string;
+  /** BYOK access for this run (optional) — omitted when no key was entered */
+  llm?: LLMAccess;
+}
+
+/* ---- BYOK browser storage: the OpenRouter key never leaves the user's
+ * browser except inside a generation job payload (the backend encrypts it at
+ * rest and never returns or logs it). ---- */
+
+const LLM_KEY_STORE = "tsg_openrouter_key";
+const LLM_MODEL_STORE = "tsg_openrouter_model";
+
+/** Read the stored OpenRouter access — null when neither field is set. */
+export function getStoredLLMAccess(): LLMAccess | null {
+  const api_key = (localStorage.getItem(LLM_KEY_STORE) ?? "").trim();
+  const model = (localStorage.getItem(LLM_MODEL_STORE) ?? "").trim();
+  if (!api_key && !model) return null;
+  return { api_key, model };
+}
+
+/** Persist (parts of) the OpenRouter access; an empty field clears its
+ * storage key, so re-typing and the Clear button both behave. */
+export function setStoredLLMAccess(access: { api_key?: string; model?: string }): void {
+  if (access.api_key !== undefined) {
+    if (access.api_key.trim()) localStorage.setItem(LLM_KEY_STORE, access.api_key.trim());
+    else localStorage.removeItem(LLM_KEY_STORE);
+  }
+  if (access.model !== undefined) {
+    if (access.model.trim()) localStorage.setItem(LLM_MODEL_STORE, access.model.trim());
+    else localStorage.removeItem(LLM_MODEL_STORE);
+  }
+}
+
+/** Forget the stored OpenRouter access entirely. */
+export function clearStoredLLMAccess(): void {
+  localStorage.removeItem(LLM_KEY_STORE);
+  localStorage.removeItem(LLM_MODEL_STORE);
+}
+
+/** Free-model discovery for the Generate picker: OpenRouter's public models
+ * endpoint needs no key. Keeps entries priced 0 on both prompt and completion,
+ * sorted by context window (largest first). Any failure resolves to [] — the
+ * picker then falls back to its free-text "custom…" input. */
+export async function fetchFreeModels(): Promise<Array<{ id: string; context_length: number }>> {
+  try {
+    const res = await fetch("https://openrouter.ai/api/v1/models");
+    if (!res.ok) return [];
+    const doc = (await res.json()) as {
+      data?: Array<{ id: string; context_length?: number; pricing?: { prompt?: string; completion?: string } }>;
+    };
+    return (doc.data ?? [])
+      .filter((m) => m.pricing?.prompt === "0" && m.pricing?.completion === "0")
+      .map((m) => ({ id: m.id, context_length: m.context_length ?? 0 }))
+      .sort((a, b) => b.context_length - a.context_length);
+  } catch {
+    return [];
+  }
+}
+
+/* ---- shared pipeline vocabulary (mirrors backend generate.py REGISTER_GUIDE /
+ * VARIANT_MODES) — the single source for the Generate wizard AND Settings so
+ * the two screens cannot drift apart again (audit R8). ---- */
+
+export const REGISTERS: string[] = [
+  "whatsapp-casual",
+  "review",
+  "polite-formal",
+  "terse",
+  "frustrated-support",
+];
+
+export const VARIANT_MODES: string[] = ["paraphrase", "edge_case", "negative"];
+
+/* ---- per-project settings document ---- */
+
+export interface IngestSettings {
+  max_record_chars: number;
+}
+
+export interface AnonymizeSettings {
+  entity_types: string[];
+  allow_list: string[];
+  use_presidio: boolean;
+  confidence_threshold: number;
+}
+
+export interface AnalyzeSettings {
+  min_term_freq: number;
+  ngram_range: [number, number];
+  top_k: number;
+  min_cluster_size: number;
+  max_clusters: number;
+  embedding_backend: string;
+}
+
+export interface GenerationSettings {
+  count: number;
+  messiness: "mild" | "moderate" | "heavy";
+  cmd: number | null;
+  register: string | null;
+  use_llm: boolean;
+  variant_mode: string;
+}
+
+export interface TransformOps {
+  typos: { probability: number; intensity: number };
+  grammar: { probability: number; intensity: number };
+  code_mix: { probability: number; intensity: number };
+  register: { probability: number; intensity: number };
+  mangle: { probability: number; intensity: number };
+}
+
+export interface TransformSettings {
+  preset: "mild" | "moderate" | "heavy" | "custom";
+  language_pair: string;
+  use_llm: boolean;
+  cmd_tolerance: number;
+  ops: TransformOps;
+}
+
+export interface ExportSettings {
+  default_format: string;
+}
+
+export interface PrivacySettings {
+  retain_raw: "never" | "until_curated" | "forever";
+}
+
+export interface SettingsDoc {
+  ingest: IngestSettings;
+  anonymize: AnonymizeSettings;
+  analyze: AnalyzeSettings;
+  generation: GenerationSettings;
+  transform: TransformSettings;
+  export: ExportSettings;
+  privacy: PrivacySettings;
+}
+
+/** PUT body: only the top-level groups that changed (groups may be sparse). Unknown keys → 422. */
+export type SettingsPartial = { [G in keyof SettingsDoc]?: Partial<SettingsDoc[G]> };
+
+/** GET /v1/projects/{pid}/settings response. */
+export interface ProjectSettings {
+  project_id: string;
+  settings: SettingsPartial;
+  resolved: SettingsDoc;
+}
+
+/** Canonical defaults — the backend merges stored partials over the same values. */
+export const DEFAULT_SETTINGS: SettingsDoc = {
+  ingest: { max_record_chars: 8000 },
+  anonymize: {
+    entity_types: ["email", "phone", "card", "name", "date"],
+    allow_list: [],
+    use_presidio: true,
+    confidence_threshold: 0.5,
+  },
+  analyze: {
+    min_term_freq: 2,
+    ngram_range: [1, 3],
+    top_k: 60,
+    min_cluster_size: 2,
+    max_clusters: 12,
+    embedding_backend: "auto",
+  },
+  generation: {
+    count: 5,
+    messiness: "moderate",
+    cmd: null,
+    register: null,
+    use_llm: true,
+    variant_mode: "paraphrase",
+  },
+  transform: {
+    preset: "moderate",
+    language_pair: "hi-en",
+    use_llm: true,
+    cmd_tolerance: 0.25,
+    ops: {
+      typos: { probability: 1.0, intensity: 0.15 },
+      grammar: { probability: 0.5, intensity: 0.5 },
+      code_mix: { probability: 1.0, intensity: 1.0 },
+      register: { probability: 1.0, intensity: 0.5 },
+      mangle: { probability: 0.6, intensity: 0.6 },
+    },
+  },
+  export: { default_format: "jsonl" },
+  privacy: { retain_raw: "until_curated" },
+};
+
+/** Merge a stored settings partial over the defaults (recursive, matching the
+ * backend's deep_merge: dicts merge, scalars and lists replace). */
+export function mergeSettings(base: SettingsDoc, partial: SettingsPartial): SettingsDoc {
+  const out = structuredClone(base) as unknown as Record<string, unknown>;
+  const merge = (target: Record<string, unknown>, source: Record<string, unknown>) => {
+    for (const k of Object.keys(source)) {
+      const v = source[k];
+      if (v && typeof v === "object" && !Array.isArray(v)
+          && target[k] && typeof target[k] === "object" && !Array.isArray(target[k])) {
+        merge(target[k] as Record<string, unknown>, v as Record<string, unknown>);
+      } else {
+        target[k] = v;
+      }
+    }
+  };
+  merge(out, partial as unknown as Record<string, unknown>);
+  return out as unknown as SettingsDoc;
 }
 
 export interface ApiClient {
   role: () => Role;
   setRole: (r: Role) => void;
   getProject: () => Promise<Project>;
+  /** POST /v1/projects {name} → {id, name} — pins the created project as active. */
+  createProject: (name: string) => Promise<Project>;
   listSeeds: () => Promise<Seed[]>;
   addSeed: (file: File) => Promise<Seed>;
+  /** POST /projects/{pid}/seeds/anonymize — returns the job stub. */
+  anonymizeSeeds: (pid: string) => Promise<{ id: string; status: string }>;
+  /** POST /projects/{pid}/lexicon — starts the analyze job, returns the job stub. */
+  extractLexicon: (pid: string) => Promise<{ id: string; status: string }>;
   listLexicon: () => Promise<LexiconTerm[]>;
   listIntents: () => Promise<Intent[]>;
+  /** PATCH /projects/{pid}/intents/{iid} {"label": …} — renames a cluster, persisted. */
+  renameIntent: (pid: string, iid: string, label: string) => Promise<void>;
   getSpec: () => Promise<ResponseSpec>;
   saveSpec: (spec: ResponseSpec) => Promise<ResponseSpec>;
   createGenerationJob: (cfg: GenerationConfig) => Promise<{ id: string; status: string }>;
@@ -131,8 +403,18 @@ export interface ApiClient {
     id: string,
     decision: "approve" | "reject" | "edit",
     edits?: { userText?: string; expectedResponse?: string },
+    reason?: string,
   ) => Promise<TestCase>;
   listTestsets: () => Promise<Testset[]>;
+  /** POST /projects/{pid}/testsets — create a testset pinning explicit case ids. */
+  createTestset: (
+    pid: string,
+    input: { name: string; description?: string; caseIds: string[] },
+  ) => Promise<{ id: string; name: string; caseCount: number }>;
+  getSettings: (pid: string) => Promise<ProjectSettings>;
+  updateSettings: (pid: string, partial: SettingsPartial) => Promise<ProjectSettings>;
+  listRejects: () => Promise<Reject[]>;
+  exportTestset: (tid: string, format: ExportFormat) => Promise<ExportResult>;
 }
 
 /* ------------------------------------------------------------------ */
@@ -170,27 +452,52 @@ class HttpApi implements ApiClient {
     return this.pid;
   }
 
+  /** Pin the resolved project id — set by initApi (adopted first project) or
+   * the first-run screen (created project). */
+  useProject(pid: string) {
+    this.pid = pid;
+  }
+
+  async listProjects(): Promise<Project[]> {
+    return req<Project[]>("/projects");
+  }
+
+  /** POST /v1/projects — creates the project and pins it as the active one. */
+  async createProject(name: string): Promise<Project> {
+    const p = await req<Project>("/projects", { method: "POST", body: JSON.stringify({ name }) });
+    this.pid = p.id;
+    return p;
+  }
+
   async getProject() {
     const ps = await req<Project[]>("/projects");
     if (!ps.length) throw new Error("no projects");
-    this.pid = ps[0].id;
-    return ps[0];
+    // Respect the pinned id when it still exists; otherwise re-adopt the first.
+    if (!this.pid || !ps.some((p) => p.id === this.pid)) this.pid = ps[0].id;
+    return ps.find((p) => p.id === this.pid)!;
   }
 
   async listSeeds() {
     const pid = await this.project();
-    const rows = await req<{ id: string; text: string; anon_text: string | null; pii_spans: unknown[] }[]>(
+    const rows = await req<{ id: string; text?: string | null; anon_text: string | null; pii_spans: unknown[] }[]>(
       `/projects/${pid}/seeds`,
     );
-    return rows.map(
-      (r): Seed => ({
+    return rows.map((r): Seed => {
+      // The API no longer exposes raw text — render the anonymized view, or an
+      // honest placeholder while the anonymize job hasn't run.
+      const name = r.anon_text
+        ? (r.anon_text.length > 48 ? r.anon_text.slice(0, 48) + "…" : r.anon_text)
+        : `Pending anonymization · ${r.id.slice(-6)}`;
+      return {
         id: r.id,
-        name: r.text.length > 48 ? r.text.slice(0, 48) + "…" : r.text,
+        name,
+        text: r.text ?? null,
+        anon_text: r.anon_text,
         kind: "text",
         count: 1,
         pii_status: r.anon_text ? "anonymized" : (r.pii_spans?.length ?? 0) > 0 ? "scanned" : "pending",
-      }),
-    );
+      };
+    });
   }
 
   async addSeed(file: File) {
@@ -203,10 +510,20 @@ class HttpApi implements ApiClient {
     return {
       id: `batch_${Date.now()}`,
       name: file.name,
+      text: null,
+      anon_text: null,
       kind: (file.name.endsWith(".csv") ? "csv" : file.name.endsWith(".jsonl") ? "jsonl" : "text") as Seed["kind"],
       count: out.ingested,
       pii_status: "pending" as const,
     };
+  }
+
+  async anonymizeSeeds(pid: string) {
+    return req<{ id: string; status: string }>(`/projects/${pid}/seeds/anonymize`, { method: "POST" });
+  }
+
+  async extractLexicon(pid: string) {
+    return req<{ id: string; status: string }>(`/projects/${pid}/lexicon`, { method: "POST" });
   }
 
   async listLexicon() {
@@ -221,9 +538,10 @@ class HttpApi implements ApiClient {
     const pid = await this.project();
     const [rows, seeds] = await Promise.all([
       req<{ id: string; label: string; size: number; exemplar_ids: string[] }[]>(`/projects/${pid}/intents`),
-      req<{ id: string; text: string }[]>(`/projects/${pid}/seeds`),
+      req<{ id: string; anon_text: string | null }[]>(`/projects/${pid}/seeds`),
     ]);
-    const textOf = new Map(seeds.map((s) => [s.id, s.text]));
+    // Exemplars come from the anonymized view — raw text is not exposed.
+    const textOf = new Map(seeds.map((s) => [s.id, s.anon_text ?? ""]));
     return rows.map((c) => ({
       id: c.id,
       name: c.label,
@@ -262,15 +580,28 @@ class HttpApi implements ApiClient {
         cmd: cfg.cmd,
         register: cfg.register,
         seed: cfg.seed ?? 42,
+        ...(cfg.use_llm !== undefined ? { use_llm: cfg.use_llm } : {}),
+        ...(cfg.variant_mode !== undefined ? { variant_mode: cfg.variant_mode } : {}),
+        // BYOK: sent only when the user entered a key — with no key the
+        // backend's server-key / deterministic path decides (see llm_mode).
+        ...(cfg.llm?.api_key
+          ? { llm: { api_key: cfg.llm.api_key, ...(cfg.llm.model ? { model: cfg.llm.model } : {}) } }
+          : {}),
       }),
     });
   }
 
   async getJob(id: string) {
-    const j = await req<{ id: string; type: string; status: Job["status"]; progress: { done: number; total: number }; error: string | null }>(
+    const j = await req<{ id: string; type: string; status: Job["status"]; progress: { done: number; total: number }; error: string | null; usage?: JobUsage; llm_mode?: Job["llm_mode"] }>(
       `/jobs/${id}`,
     );
-    return { ...j, kind: (j.type === "generate" ? "generation" : j.type) as Job["kind"], error: j.error ?? undefined };
+    return {
+      ...j,
+      // backend type → UI label (mapped at the API boundary, not in components)
+      kind: jobKindFromType(j.type),
+      error: j.error ?? undefined,
+      usage: j.usage,
+    };
   }
 
   async listCases() {
@@ -283,11 +614,13 @@ class HttpApi implements ApiClient {
     id: string,
     decision: "approve" | "reject" | "edit",
     edits?: { userText?: string; expectedResponse?: string },
+    reason?: string,
   ) {
     const pid = await this.project();
     const body: Record<string, unknown> = { decision };
     if (edits?.userText) body.edits = { user_turns: [{ turn: 1, text: edits.userText }] };
     if (edits?.expectedResponse) body.edits = { ...(body.edits as Record<string, unknown>), expected_response: edits.expectedResponse };
+    if (reason !== undefined) body.reason = reason; // stored as provenance.review_reason
     const c = await req<BackendCase>(`/projects/${pid}/test-cases/${id}/review`, {
       method: "POST",
       body: JSON.stringify(body),
@@ -295,24 +628,64 @@ class HttpApi implements ApiClient {
     return fromBackendCase(c);
   }
 
+  async renameIntent(pid: string, iid: string, label: string) {
+    await req<unknown>(`/projects/${pid}/intents/${iid}`, {
+      method: "PATCH",
+      body: JSON.stringify({ label }),
+    });
+  }
+
   async listTestsets() {
     const pid = await this.project();
     const rows = await req<{ id: string; name: string; description: string; case_ids: string[] }[]>(
       `/projects/${pid}/testsets`,
     );
-    return rows.map(
-      (t): Testset => ({
-        id: t.id,
-        name: t.name,
-        created_at: "",
-        spec_version: 0,
-        counts: { total: t.case_ids.length, approved: 0, rejected: 0, pending: 0 },
-      }),
-    );
+    // The backend returns exactly {id, name, description, case_ids} — counts are
+    // derived client-side from case_ids, never fabricated.
+    return rows.map((t): Testset => ({ id: t.id, name: t.name, description: t.description, case_ids: t.case_ids ?? [] }));
+  }
+
+  async createTestset(pid: string, input: { name: string; description?: string; caseIds: string[] }) {
+    const out = await req<{ id: string; name: string; case_count: number }>(`/projects/${pid}/testsets`, {
+      method: "POST",
+      body: JSON.stringify({ name: input.name, description: input.description ?? "", case_ids: input.caseIds }),
+    });
+    return { id: out.id, name: out.name, caseCount: out.case_count };
+  }
+
+  async getSettings(pid: string) {
+    return req<ProjectSettings>(`/projects/${pid}/settings`);
+  }
+
+  async updateSettings(pid: string, partial: SettingsPartial) {
+    return req<ProjectSettings>(`/projects/${pid}/settings`, {
+      method: "PUT",
+      body: JSON.stringify(partial),
+    });
+  }
+
+  async listRejects() {
+    const pid = await this.project();
+    return req<Reject[]>(`/projects/${pid}/rejects`);
+  }
+
+  async exportTestset(tid: string, format: ExportFormat) {
+    const pid = await this.project();
+    return req<ExportResult>(`/projects/${pid}/testsets/${tid}/exports?format=${format}`, {
+      method: "POST",
+    });
   }
 }
 
 /* ---- backend -> UI mappers ---- */
+
+/** Backend job `type` → UI label, mapped at the API boundary (audit R9):
+ * "generate"→"generation", "analyze"→"lexicon", "anonymize" passes through. */
+export function jobKindFromType(type: string): Job["kind"] {
+  if (type === "generate") return "generation";
+  if (type === "analyze") return "lexicon";
+  return type as Job["kind"];
+}
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 type BackendCase = any;
@@ -415,11 +788,36 @@ export const DEMO_PROJECT: Project = {
 };
 
 const DEMO_SEEDS: Seed[] = [
-  { id: "seed_01", name: "whatsapp_support_logs_jan.csv", kind: "csv", count: 4821, pii_status: "anonymized" },
-  { id: "seed_02", name: "zendesk_tickets_q4.jsonl", kind: "jsonl", count: 1932, pii_status: "anonymized" },
-  { id: "seed_03", name: "freshdesk_chat_export.txt", kind: "text", count: 640, pii_status: "anonymized" },
-  { id: "seed_04", name: "shopify_order_notes.csv", kind: "csv", count: 2210, pii_status: "scanned" },
-  { id: "seed_05", name: "agent_handover_notes.txt", kind: "text", count: 118, pii_status: "pending" },
+  {
+    id: "seed_01", name: "whatsapp_support_logs_jan.csv", kind: "csv", count: 4821,
+    text: "bhai mera order ORD-88121 abhi tak nahi aya, 9876543210 pe call karo",
+    anon_text: "bhai mera order ORD-88121 abhi tak nahi aya, [PHONE] pe call karo",
+    pii_status: "anonymized",
+  },
+  {
+    id: "seed_02", name: "zendesk_tickets_q4.jsonl", kind: "jsonl", count: 1932,
+    text: "refund pending for order 4432 - riyas.sharma@gmail.com since 2 weeks",
+    anon_text: "refund pending for order 4432 - [EMAIL] since 2 weeks",
+    pii_status: "anonymized",
+  },
+  {
+    id: "seed_03", name: "freshdesk_chat_export.txt", kind: "text", count: 640,
+    text: "kurti exchange karna hai, delivered on 12/03/2025 to A. Sharma",
+    anon_text: "kurti exchange karna hai, delivered on [DATE] to [NAME]",
+    pii_status: "anonymized",
+  },
+  {
+    id: "seed_04", name: "shopify_order_notes.csv", kind: "csv", count: 2210,
+    text: "COD 2499 not redeemed, customer 9988776655 unreachable",
+    anon_text: null,
+    pii_status: "scanned",
+  },
+  {
+    id: "seed_05", name: "agent_handover_notes.txt", kind: "text", count: 118,
+    text: "customer Meera from Pune wants refund escalation, card ending 4421",
+    anon_text: null,
+    pii_status: "pending",
+  },
 ];
 
 const DEMO_LEXICON: LexiconTerm[] = [
@@ -559,7 +957,7 @@ const DEMO_CASES: TestCase[] = [
   {
     id: "tc_0193",
     intent: "refund_status",
-    persona: { name: "Aman", register: "sms-terse" },
+    persona: { name: "Aman", register: "terse" },
     cmd: 0.6,
     turns: [
       {
@@ -584,7 +982,7 @@ const DEMO_CASES: TestCase[] = [
   {
     id: "tc_0194",
     intent: "track_order",
-    persona: { name: "Priya", register: "email-formal" },
+    persona: { name: "Priya", register: "polite-formal" },
     cmd: 0.2,
     turns: [
       {
@@ -650,7 +1048,7 @@ const DEMO_CASES: TestCase[] = [
   {
     id: "tc_0197",
     intent: "cancel_order",
-    persona: { name: "Vikram", register: "sms-terse" },
+    persona: { name: "Vikram", register: "terse" },
     cmd: 0.45,
     turns: [
       {
@@ -677,18 +1075,49 @@ const DEMO_TESTSETS: Testset[] = [
   {
     id: "ts_01",
     name: "support-core-v1",
-    created_at: "2026-11-18T09:30:00Z",
-    spec_version: 3,
-    counts: { total: 42, approved: 30, rejected: 6, pending: 6 },
+    description: "Core support scenarios pinned from the first review pass",
+    case_ids: ["tc_0193", "tc_0194", "tc_0197"],
   },
   {
     id: "ts_02",
     name: "refund-heavy-v2",
-    created_at: "2026-11-24T14:05:00Z",
-    spec_version: 3,
-    counts: { total: 18, approved: 11, rejected: 2, pending: 5 },
+    description: "Refund-focused regression set",
+    case_ids: ["tc_0193"],
   },
 ];
+
+const DEMO_REJECTS: Reject[] = [
+  {
+    id: "rej_01",
+    source: "whatsapp_support_logs_jan.csv",
+    row_index: 128,
+    reason: "malformed — missing required 'text' column",
+    raw_excerpt: '"ORD-88121","","refund nahi aya abhi tak"',
+    created_at: "2026-11-20T10:14:00Z",
+  },
+  {
+    id: "rej_02",
+    source: "zendesk_tickets_q4.jsonl",
+    row_index: 403,
+    reason: "duplicate of row 402 after normalization",
+    raw_excerpt: "bhai order kahan tak pahuncha?? 10 din se wait kar raha hoon",
+    created_at: "2026-11-21T16:41:00Z",
+  },
+  {
+    id: "rej_03",
+    source: "freshdesk_chat_export.txt",
+    row_index: 917,
+    reason: "duplicate of row 915 after normalization",
+    raw_excerpt: "delivery kab hogi mera parcel ka status batao",
+    created_at: "2026-11-21T18:02:00Z",
+  },
+];
+
+/* Demo stored settings: a small partial so defaults-vs-customized behavior is visible. */
+const DEMO_SETTINGS_STORED: SettingsPartial = {
+  ingest: { max_record_chars: 12000 },
+  anonymize: { allow_list: ["flipkart", "amazon"] },
+};
 
 /* Demo store with mutable state for mutations. */
 const store = {
@@ -696,6 +1125,8 @@ const store = {
   spec: { ...DEMO_SPEC },
   cases: [...DEMO_CASES],
   testsets: [...DEMO_TESTSETS],
+  rejects: [...DEMO_REJECTS],
+  settings: structuredClone(DEMO_SETTINGS_STORED),
   jobs: new Map<string, Job>(),
   nextJob: 1,
   nextCase: 200,
@@ -745,8 +1176,8 @@ const INTENT_TEMPLATES: Record<string, { topic: string; action: string; days: nu
 
 const PERSONAS = [
   { name: "Riya", register: "whatsapp-casual" },
-  { name: "Aman", register: "sms-terse" },
-  { name: "Priya", register: "email-formal" },
+  { name: "Aman", register: "terse" },
+  { name: "Priya", register: "polite-formal" },
   { name: "Karan", register: "whatsapp-casual" },
 ];
 
@@ -776,6 +1207,189 @@ function noiseByLevel(base: string, messiness: GenerationConfig["messiness"], cm
   return s;
 }
 
+/* ---- demo export builders ----
+ * These mirror backend/app/routers.py (jsonl/csv) and backend/app/core/exporters.py
+ * (deepeval/promptfoo) byte-for-byte in *shape*, so demo-mode exports are
+ * indistinguishable from real ones (audit R2). Raw text never appears: demo cases
+ * are mapped into the backend `_case_out` dict first. */
+
+/** Backend _case_out shape (routers.py) — the demo store holds UI-shaped cases,
+ * so map into the exact backend dict here. */
+function toBackendCase(c: TestCase): Record<string, unknown> {
+  return {
+    id: c.id,
+    kind: c.turns.length > 1 ? "multi_turn" : "single_turn",
+    intent_cluster_id: demoIntentId(c.intent),
+    intent: c.intent,
+    persona: { name: c.persona.name, style: c.persona.register },
+    cmd: c.cmd,
+    turns: c.turns.map((t) => ({ role: t.role, text: t.text })),
+    expected: {
+      response: c.expected.response,
+      assertions: c.expected.assertions,
+      spec_version: c.expected.spec_version,
+    },
+    transform_trace: [],
+    review_state: c.status,
+    provenance: {},
+  };
+}
+
+function demoIntentId(label: string): string {
+  return DEMO_INTENTS.find((i) => i.name === label)?.id ?? label;
+}
+
+/** Backend jsonl export: one `_case_out` dict (+project_id) per line. */
+function exportJsonl(cases: Record<string, unknown>[], pid: string): string {
+  return cases.map((c) => JSON.stringify({ ...c, project_id: pid })).join("\n");
+}
+
+/** Backend csv export — fixed columns and Python csv.writer quoting semantics
+ * (quote only when the field contains a delimiter, quote, or newline). */
+function exportCsv(cases: Record<string, unknown>[]): string {
+  const esc = (v: unknown) => {
+    const s = String(v ?? "");
+    return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  };
+  const rows = [["id", "user_text", "expected_response", "review_state", "cmd", "intent"]];
+  for (const c of cases) {
+    const turns = (c.turns ?? []) as { role: string; text: string }[];
+    const expected = (c.expected ?? {}) as { response?: string };
+    rows.push([
+      c.id as string,
+      turns[0]?.text ?? "",
+      expected.response ?? "",
+      String(c.review_state ?? ""),
+      String(c.cmd ?? ""),
+      String(c.intent_cluster_id ?? ""),
+    ]);
+  }
+  return rows.map((r) => r.map(esc).join(",")).join("\n");
+}
+
+/** First user-turn text (backend exporters._first_user_text). */
+function firstUserText(turns: { role: string; text: string }[] | undefined): string | undefined {
+  for (const t of turns ?? []) if (t.role === "user") return t.text;
+  return turns?.[0]?.text;
+}
+
+/** exporters._phrase: undo re.escape on a pattern, keep the first | alternate. */
+function unphrase(pattern: string): string {
+  return pattern.split("|", 1)[0].replace(/\\(.)/g, "$1");
+}
+
+/** json.dumps(..., sort_keys=True) — the backend's fallback dump shape. */
+function dumpSorted(a: unknown): string {
+  const sort = (v: unknown): unknown => {
+    if (Array.isArray(v)) return v.map(sort);
+    if (v && typeof v === "object") {
+      const o = v as Record<string, unknown>;
+      return Object.keys(o)
+        .sort()
+        .reduce<Record<string, unknown>>((acc, k) => {
+          acc[k] = sort(o[k]);
+          return acc;
+        }, {});
+    }
+    return v;
+  };
+  return JSON.stringify(sort(a));
+}
+
+/** exporters._canonical: normalize an assertion to (type, value). */
+function canonicalAssertion(a: Assertion): { type: string; value?: string | null } {
+  const pre = a as unknown as { type?: string; value?: string; description?: string; criterion?: string };
+  if (pre.type) {
+    const v = pre.value ?? pre.description ?? pre.criterion;
+    return { type: pre.type, value: v ?? dumpSorted(a) };
+  }
+  const src = a.source ?? "";
+  if (a.scorer === "regex") {
+    const p = a.pattern ?? "";
+    if (a.negate && src === "must_not_include") return { type: "must_not_include", value: unphrase(p) };
+    if (src === "must_include") return { type: "must_include", value: unphrase(p) };
+    if (src === "refusal_policy") return { type: "refusal", value: (a as { message?: string }).message || dumpSorted(a) };
+    return { type: "regex", value: p };
+  }
+  if (a.scorer === "llm_judge") {
+    return {
+      type: src === "tone" ? "tone" : src === "structure" ? "structure" : "llm_rubric",
+      value: a.criterion ?? null,
+    };
+  }
+  return { type: a.scorer || "unknown", value: null };
+}
+
+/** exporters._promptfoo_assert. */
+function promptfooAssert(a: Assertion): { type: string; value?: string } {
+  const { type, value } = canonicalAssertion(a);
+  if (type === "must_include") return { type: "contains", value: value ?? "" };
+  if (type === "must_not_include") return { type: "not-contains", value: value ?? "" };
+  if (type === "regex") return { type: "regex", value: value ?? "" };
+  if (["tone", "structure", "refusal", "llm_rubric"].includes(type) && value != null) {
+    return { type: "llm-rubric", value };
+  }
+  return { type: "llm-rubric", value: dumpSorted(a) };
+}
+
+/** DeepEval golden-dataset JSONL (exporters._deepeval_record): input/expected pair
+ * plus additional_metadata {id, intent, cmd, review_state, assertions, provenance}
+ * with empty values dropped. */
+function exportDeepevalJsonl(cases: Record<string, unknown>[]): string {
+  const keepMeta = (v: unknown) =>
+    v !== null && v !== undefined && !(Array.isArray(v) && v.length === 0)
+    && !(typeof v === "object" && !Array.isArray(v) && Object.keys(v as object).length === 0);
+  return cases
+    .map((raw) => {
+      const turns = (raw.turns ?? []) as { role: string; text: string }[];
+      const expected = (raw.expected ?? {}) as { response?: string; assertions?: unknown[] };
+      const rec: Record<string, unknown> = {};
+      const input = firstUserText(turns);
+      if (input) rec.input = input;
+      if (expected.response) rec.expected_output = expected.response;
+      if (raw.kind === "multi_turn" && turns.length) rec.turns = turns;
+      const meta: Record<string, unknown> = {
+        id: raw.id,
+        intent: raw.intent,
+        cmd: raw.cmd,
+        review_state: raw.review_state,
+        assertions: expected.assertions ?? [],
+        provenance: raw.provenance ?? {},
+      };
+      for (const k of Object.keys(meta)) if (!keepMeta(meta[k])) delete meta[k];
+      if (Object.keys(meta).length) rec.additional_metadata = meta;
+      return JSON.stringify(rec);
+    })
+    .join("\n");
+}
+
+/** Promptfoo YAML test suite (exporters._promptfoo_doc): {tests: [{vars: {query,
+ * intent?}, assert?: [...]}]} — including the not-contains mapping of negated
+ * must-not-include patterns to their *unescaped* phrase. */
+function exportPromptfooYaml(cases: Record<string, unknown>[]): string {
+  const scalar = (s: string): string => {
+    if (s === "") return '""';
+    return /^[A-Za-z0-9_][A-Za-z0-9_./ ()|+?*-]*$/.test(s) && !s.endsWith(" ") ? s : JSON.stringify(s);
+  };
+  const lines: string[] = ["tests:"];
+  for (const raw of cases) {
+    const turns = (raw.turns ?? []) as { role: string; text: string }[];
+    const vars: Record<string, string> = { query: firstUserText(turns) ?? "" };
+    if (raw.intent) vars.intent = String(raw.intent);
+    const assertions = ((raw.expected as { assertions?: Assertion[] } | undefined)?.assertions ?? []).map(promptfooAssert);
+    lines.push("- vars:");
+    for (const [k, v] of Object.entries(vars)) lines.push(`    ${k}: ${scalar(v)}`);
+    if (assertions.length) {
+      lines.push("  assert:");
+      for (const a of assertions) {
+        lines.push(`  - type: ${a.type}`);
+        if (a.value !== undefined) lines.push(`    value: ${scalar(a.value)}`);
+      }
+    }
+  }
+  return lines.join("\n") + "\n";
+}
+
 class DemoApi implements ApiClient {
   roleValue: Role = "admin";
   role() {
@@ -787,6 +1401,10 @@ class DemoApi implements ApiClient {
   async getProject() {
     return DEMO_PROJECT;
   }
+  async createProject(name: string) {
+    void name; // demo has a single fixed project — creation is a no-op
+    return DEMO_PROJECT;
+  }
   async listSeeds() {
     return store.seeds;
   }
@@ -794,9 +1412,40 @@ class DemoApi implements ApiClient {
     const name = file.name;
     const kind: Seed["kind"] = name.endsWith(".csv") ? "csv" : name.endsWith(".jsonl") ? "jsonl" : "text";
     const rows = Math.floor(50 + Math.random() * 2000);
-    const s: Seed = { id: `seed_${String(store.seeds.length + 1).padStart(2, "0")}`, name, kind, count: rows, pii_status: "pending" };
+    const s: Seed = {
+      id: `seed_${String(store.seeds.length + 1).padStart(2, "0")}`,
+      name,
+      text: null,
+      anon_text: null,
+      kind,
+      count: rows,
+      pii_status: "pending",
+    };
     store.seeds = [s, ...store.seeds];
     return s;
+  }
+
+  async anonymizeSeeds() {
+    const id = this.startJob("anonymize", Math.max(store.seeds.length, 1));
+    return { id, status: "queued" };
+  }
+
+  async extractLexicon() {
+    const id = this.startJob("lexicon", DEMO_LEXICON.length + DEMO_INTENTS.length);
+    return { id, status: "queued" };
+  }
+
+  /** Register a demo job that animates to completion over ~4s of polling. */
+  private startJob(kind: Job["kind"], total: number) {
+    const id = `job_${String(store.nextJob++).padStart(3, "0")}`;
+    store.jobs.set(id, {
+      id,
+      kind,
+      status: "running",
+      progress: { done: 0, total },
+      result: {},
+    });
+    return id;
   }
   async listLexicon() {
     return DEMO_LEXICON;
@@ -813,27 +1462,52 @@ class DemoApi implements ApiClient {
   }
   async createGenerationJob(cfg: GenerationConfig) {
     const id = `job_${String(store.nextJob++).padStart(3, "0")}`;
+    // Demo never touches a real LLM: any BYOK access is ignored (and never
+    // echoed into job state) — demo jobs always report the server-mode badge.
+    const { llm, ...rest } = cfg;
+    void llm;
     store.jobs.set(id, {
       id,
       kind: "generation",
       status: "running",
       progress: { done: 0, total: cfg.count },
-      result: { ...cfg },
+      result: { ...rest },
+      llm_mode: "server",
     });
     return { id, status: "queued" };
   }
   async getJob(id: string) {
     const job = store.jobs.get(id);
     if (!job) throw new Error("job not found");
-    const cfg = job.result as unknown as GenerationConfig;
-    // ~5s total for the demo job
+    // Jobs animate to completion over ~4s of polling.
     const j = job as Job & { _t0?: number };
     const elapsed = Date.now() - (j._t0 ?? (j._t0 = Date.now()));
-    const done = Math.min(cfg.count, Math.floor((elapsed / 5000) * cfg.count));
-    job.progress = { done, total: cfg.count };
-    if (done >= cfg.count && job.status === "running") {
+    const done = Math.min(job.progress.total, Math.floor((elapsed / 4000) * job.progress.total));
+    job.progress = { done, total: job.progress.total };
+    if (done >= job.progress.total && job.status === "running") {
       job.status = "succeeded";
-      this.generateCases(cfg);
+      if (job.kind === "generation") {
+        const cfg = job.result as unknown as GenerationConfig;
+        this.generateCases(cfg);
+        const useLlm = cfg.use_llm ?? true;
+        job.usage = useLlm
+          ? {
+              prompt_tokens: cfg.count * 210 + 380,
+              completion_tokens: cfg.count * 95 + 120,
+              llm_calls: cfg.count + 2,
+            }
+          : { prompt_tokens: 0, completion_tokens: 0, llm_calls: 0 };
+      } else if (job.kind === "anonymize") {
+        // Anonymization completes: every seed gains an anon view (raw text is
+        // masked), mirroring the backend's retention behavior.
+        store.seeds = store.seeds.map((s) => ({
+          ...s,
+          pii_status: "anonymized" as const,
+          anon_text: s.anon_text ?? `[PII masked — ${s.kind} source] ${s.name}`,
+          text: null,
+        }));
+      }
+      // lexicon jobs: analysis artifacts are static mocks — nothing to mutate
     }
     return job;
   }
@@ -871,7 +1545,8 @@ class DemoApi implements ApiClient {
   async listCases() {
     return store.cases;
   }
-  async reviewCase(id: string, decision: "approve" | "reject" | "edit", edits?: { userText?: string; expectedResponse?: string }) {
+  async reviewCase(id: string, decision: "approve" | "reject" | "edit", edits?: { userText?: string; expectedResponse?: string }, reason?: string) {
+    void reason; // demo mocks don't persist review provenance
     store.cases = store.cases.map((c) => {
       if (c.id !== id) return c;
       const next = { ...c };
@@ -886,8 +1561,65 @@ class DemoApi implements ApiClient {
     });
     return store.cases.find((c) => c.id === id)!;
   }
+  async renameIntent(pid: string, iid: string, label: string) {
+    void pid;
+    const intent = DEMO_INTENTS.find((i) => i.id === iid);
+    if (!intent) throw new Error("intent not found");
+    intent.name = label;
+  }
+  async createTestset(pid: string, input: { name: string; description?: string; caseIds: string[] }) {
+    void pid;
+    const t: Testset = {
+      id: `ts_${String(store.testsets.length + 1).padStart(2, "0")}`,
+      name: input.name,
+      description: input.description ?? "",
+      case_ids: [...input.caseIds],
+    };
+    store.testsets = [t, ...store.testsets];
+    return { id: t.id, name: t.name, caseCount: t.case_ids.length };
+  }
   async listTestsets() {
     return store.testsets;
+  }
+  async getSettings(pid: string) {
+    return {
+      project_id: pid,
+      settings: store.settings,
+      resolved: mergeSettings(DEFAULT_SETTINGS, store.settings),
+    };
+  }
+  async updateSettings(pid: string, partial: SettingsPartial) {
+    const stored = store.settings as Record<string, Record<string, unknown>>;
+    const next = partial as Record<string, Record<string, unknown>>;
+    for (const g of Object.keys(next)) {
+      stored[g] = { ...(stored[g] ?? {}), ...next[g] };
+    }
+    return this.getSettings(pid);
+  }
+  async listRejects() {
+    return store.rejects;
+  }
+  async exportTestset(tid: string, format: ExportFormat) {
+    // Demo parity with the backend (audit R2): export exactly the case_ids the
+    // testset pins (missing ids dropped, like the backend's db.get lookup), and
+    // use the backend's filenames/media types — deepeval lands in {name}.jsonl,
+    // promptfoo in {name}.yaml, jsonl carries project_id.
+    const ts = store.testsets.find((t) => t.id === tid);
+    const name = ts?.name ?? "testset";
+    const present = new Set(store.cases.map((c) => c.id));
+    const cs = (ts?.case_ids ?? [])
+      .filter((cid) => present.has(cid))
+      .map((cid) => toBackendCase(store.cases.find((c) => c.id === cid)!));
+    switch (format) {
+      case "jsonl":
+        return { filename: `${name}.jsonl`, content: exportJsonl(cs, DEMO_PROJECT.id), media_type: "application/jsonl" };
+      case "csv":
+        return { filename: `${name}.csv`, content: exportCsv(cs), media_type: "text/csv" };
+      case "deepeval":
+        return { filename: `${name}.jsonl`, content: exportDeepevalJsonl(cs), media_type: "application/jsonl" };
+      case "promptfoo":
+        return { filename: `${name}.yaml`, content: exportPromptfooYaml(cs), media_type: "application/x-yaml" };
+    }
   }
 }
 
@@ -896,31 +1628,87 @@ class DemoApi implements ApiClient {
 /* Client selection                                                    */
 /* ------------------------------------------------------------------ */
 
-export const httpClient: ApiClient = new HttpApi();
+const http = new HttpApi(); // concrete instance — initApi pins the project on it
+export const httpClient: ApiClient = http;
 export const demoClient: ApiClient = new DemoApi();
-export let api: ApiClient = demoClient;
+/** Active client. Starts as the HTTP client — demo is only ever activated
+ * explicitly via VITE_DEMO, never as a silent fallback. */
+export let api: ApiClient = httpClient;
 export const demoMode = { value: false };
 
-/** Probe the API at startup; fall back to demo mode if unreachable. */
-export async function initApi(): Promise<{ demo: boolean }> {
+/** Result of the startup mode probe (initApi). */
+export interface InitResult {
+  /** true → DemoApi is active (VITE_DEMO set); the app never touches a backend. */
+  demo: boolean;
+  /** Real mode requested but {BASE} is not reachable — no demo fallback; the
+   * app must show the BackendUnavailable screen. */
+  unreachable?: boolean;
+  /** Underlying probe failure (network error, timeout, non-JSON 200). */
+  error?: string;
+  /** Real mode with a reachable API but zero projects — the app must show the
+   * first-run screen (createProject → POST /v1/projects). */
+  needsProject?: boolean;
+  /** Resolved project when demo/ready: DEMO_PROJECT in demo mode, the adopted
+   * first project in real mode. */
+  project?: Project;
+}
+
+/** VITE_DEMO=1/true → unconditional demo mode (the Pages demo build). */
+const DEMO_FLAG = ["1", "true"].includes((import.meta.env.VITE_DEMO ?? "").trim().toLowerCase());
+
+/** Probe the API at startup and pick the client — explicitly, never silently.
+ *
+ * - VITE_DEMO truthy → demo mode without probing.
+ * - Otherwise probe GET {BASE}/v1/projects: success → real mode, adopting the
+ *   first project (single-tenant; multi-project picker is a documented
+ *   deferral); empty list → real mode with needsProject; failure/timeout →
+ *   {demo: false, unreachable: true} — the caller renders BackendUnavailable
+ *   and no demo data is shown. */
+export async function initApi(): Promise<InitResult> {
+  if (DEMO_FLAG) {
+    api = demoClient;
+    demoMode.value = true;
+    return { demo: true, project: DEMO_PROJECT };
+  }
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 2500);
   try {
     const res = await fetch(`${BASE}/v1/projects`, { signal: controller.signal });
     clearTimeout(timer);
-    if (res.ok) {
-      await res.json(); // must be real JSON — some hosts return the SPA HTML with 200
-      api = httpClient;
-      demoMode.value = false;
-      return { demo: false };
+    if (!res.ok) {
+      return { demo: false, unreachable: true, error: `API responded ${res.status} at ${BASE}/v1/projects` };
     }
-  } catch {
-    /* fall through to demo */
+    // must be real JSON — some hosts return the SPA HTML with 200
+    const projects = (await res.json()) as Project[];
+    api = httpClient;
+    demoMode.value = false;
+    if (!Array.isArray(projects) || projects.length === 0) {
+      return { demo: false, needsProject: true };
+    }
+    http.useProject(projects[0].id);
+    return { demo: false, project: projects[0] };
+  } catch (e) {
+    clearTimeout(timer);
+    const msg =
+      e instanceof Error ? (e.name === "AbortError" ? `request to ${BASE}/v1/projects timed out after 2500ms` : e.message) : String(e);
+    return { demo: false, unreachable: true, error: msg };
   }
-  clearTimeout(timer);
-  api = demoClient;
-  demoMode.value = true;
-  return { demo: true };
+}
+
+/** Shared job-polling helper: polls GET /v1/jobs/{id} until it leaves
+ * queued/running, streaming every snapshot to onUpdate. Used by the Generate
+ * wizard, the Data anonymize run, and the Analysis re-extract run. */
+export async function pollJob(
+  id: string,
+  onUpdate?: (j: Job) => void,
+  intervalMs = 500,
+): Promise<Job> {
+  for (;;) {
+    const job = await api.getJob(id);
+    onUpdate?.(job);
+    if (job.status !== "queued" && job.status !== "running") return job;
+    await new Promise<void>((resolve) => setTimeout(resolve, intervalMs));
+  }
 }
 
 export { BASE, store };

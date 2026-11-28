@@ -6,6 +6,10 @@ RUN npm ci || npm install
 COPY . .
 ARG VITE_API_URL=""
 ENV VITE_API_URL=$VITE_API_URL
+# VITE_DEMO=1 builds the standalone demo (mock data, never touches a backend).
+# Leave unset/empty for a real self-hosted build (default).
+ARG VITE_DEMO=""
+ENV VITE_DEMO=$VITE_DEMO
 RUN npm run build
 
 # ---- serve stage ----

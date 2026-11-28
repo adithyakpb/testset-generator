@@ -1,25 +1,35 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Navigate, NavLink, Route, Routes, useParams } from "react-router-dom";
-import { api, demoMode, initApi, type Role } from "./api";
-import Dashboard from "./screens/Dashboard";
+import { useQuery } from "@tanstack/react-query";
+import { api, BASE, demoMode, initApi, type InitResult } from "./api";
+import BackendUnavailable from "./screens/BackendUnavailable";
+import FirstRun from "./screens/FirstRun";
+import Home from "./screens/Home";
 import Data from "./screens/Data";
-import Analysis from "./screens/Analysis";
 import Spec from "./screens/Spec";
 import Generate from "./screens/Generate";
 import Review from "./screens/Review";
-import Testsets from "./screens/Testsets";
+import Export from "./screens/Export";
+import Settings from "./screens/Settings";
+import { PipelineStrip } from "./pipeline";
 
 function ProjectLayout() {
-  const { pid = "proj_demo01" } = useParams();
+  // pid always comes from the URL — the app only mounts here after the
+  // resolved project id is known (demo project, adopted, or first-created).
+  const { pid = "" } = useParams();
   const base = `/p/${pid}`;
-  const links: { to: string; label: string; icon: string; section?: string }[] = [
-    { to: `${base}`, label: "Dashboard", icon: "◎" },
-    { to: `${base}/data`, label: "Data & Seeds", icon: "⬆", section: "pipeline" },
-    { to: `${base}/analysis`, label: "Analysis", icon: "⚗", section: "pipeline" },
-    { to: `${base}/spec`, label: "Response Spec", icon: "✎", section: "pipeline" },
-    { to: `${base}/generate`, label: "Generate", icon: "⚙", section: "pipeline" },
-    { to: `${base}/review`, label: "Review Queue", icon: "✓", section: "pipeline" },
-    { to: `${base}/testsets`, label: "Testsets & Export", icon: "📦", section: "pipeline" },
+  // The topbar title is the real project name — no hardcoded project anywhere.
+  const project = useQuery({ queryKey: ["project"], queryFn: () => api.getProject(), staleTime: Infinity });
+  // Six task-oriented destinations, ordered by the flow they support. The
+  // seven pipeline stages live inside them (see pipeline.tsx) and stay
+  // visible as the strip under the topbar on every page.
+  const links: { to: string; label: string; icon: string; end?: boolean; section?: string }[] = [
+    { to: base, label: "Home", icon: "◎", end: true },
+    { to: `${base}/data`, label: "Your data", icon: "⬆", section: "pipeline" },
+    { to: `${base}/spec`, label: "Good responses", icon: "✎", section: "pipeline" },
+    { to: `${base}/cases/generate`, label: "Test cases", icon: "⚙", section: "pipeline" },
+    { to: `${base}/export`, label: "Export", icon: "📦", section: "pipeline" },
+    { to: `${base}/advanced`, label: "Advanced", icon: "✱", section: "project" },
   ];
   return (
     <div className="app">
@@ -30,10 +40,12 @@ function ProjectLayout() {
         <nav>
           {links.map((l) => (
             <div key={l.to}>
-              {l.section && l.section === "pipeline" && links.indexOf(l) === 2 && (
-                <div className="nav-section">Pipeline</div>
-              )}
-              <NavLink to={l.to} end={l.to === base} className={({ isActive }) => `nav-link${isActive ? " active" : ""}`}>
+              {l.section && <div className="nav-section">{l.section === "pipeline" ? "Pipeline" : "Project"}</div>}
+              <NavLink
+                to={l.to}
+                end={l.end}
+                className={({ isActive }) => `nav-link${isActive ? " active" : ""}`}
+              >
                 <span>{l.icon}</span> {l.label}
               </NavLink>
             </div>
@@ -42,27 +54,46 @@ function ProjectLayout() {
       </aside>
       <div className="main">
         <header className="topbar">
-          <div style={{ fontWeight: 600 }}>Project: E-commerce Support Bot</div>
+          <div style={{ fontWeight: 600 }}>{project.data ? `Project: ${project.data.name}` : "Project"}</div>
           <div className="topbar-right">
-            <span className="badge badge-info">role</span>
-            <RoleSwitch />
+            {/* Mode badge is authoritative from initApi: DEMO chip only when the
+                demo client is actually active; a subtle live dot otherwise. */}
+            {demoMode.value ? (
+              <span className="badge badge-warn" title="Demo mode — in-memory mock data, not from a backend">
+                demo
+              </span>
+            ) : (
+              <span className="live-dot" title={`Live — connected to ${BASE}`} />
+            )}
             <ThemeToggle />
           </div>
         </header>
+        <PipelineStrip />
         {demoMode.value && (
           <div className="banner-demo">
-            ⚠ Demo mode — API not connected. Showing built-in mock data so you can explore the full workflow.
+            ⚠ Demo mode — API not connected. The data below is an illustrative built-in mock: it does not come from the
+            pipeline and may not match real backend output.
           </div>
         )}
         <div className="content">
           <Routes>
-            <Route index element={<Dashboard />} />
+            <Route index element={<Home />} />
             <Route path="data" element={<Data />} />
-            <Route path="analysis" element={<Analysis />} />
             <Route path="spec" element={<Spec />} />
-            <Route path="generate" element={<Generate />} />
-            <Route path="review" element={<Review />} />
-            <Route path="testsets" element={<Testsets />} />
+            <Route path="cases">
+              <Route index element={<Navigate to="generate" replace />} />
+              <Route path="generate" element={<Generate />} />
+              <Route path="review" element={<Review />} />
+            </Route>
+            <Route path="export" element={<Export />} />
+            <Route path="advanced" element={<Settings />} />
+            {/* Legacy paths from the pre-consolidation IA — old links and
+                bookmarks keep working after the nav was reduced to six items. */}
+            <Route path="analysis" element={<Navigate to={`${base}/data`} replace />} />
+            <Route path="generate" element={<Navigate to={`${base}/cases/generate`} replace />} />
+            <Route path="review" element={<Navigate to={`${base}/cases/review`} replace />} />
+            <Route path="testsets" element={<Navigate to={`${base}/export`} replace />} />
+            <Route path="settings" element={<Navigate to={`${base}/advanced`} replace />} />
             <Route path="*" element={<Navigate to={base} replace />} />
           </Routes>
         </div>
@@ -107,34 +138,45 @@ function ThemeToggle() {
   );
 }
 
-function RoleSwitch() {
-  const [role, setRole] = useState<Role>(api.role());
-  return (
-    <select
-      value={role}
-      style={{ width: "auto" }}
-      onChange={(e) => {
-        const r = e.target.value as Role;
-        api.setRole(r);
-        setRole(r);
-      }}
-      title="Simulated role (demo)"
-    >
-      <option value="admin">admin</option>
-      <option value="user">SME / user</option>
-    </select>
-  );
-}
+type BootPhase = "loading" | "unreachable" | "first-run" | "ready";
 
 export default function App() {
-  const [ready, setReady] = useState(false);
-  useEffect(() => {
-    initApi().finally(() => setReady(true));
+  const [phase, setPhase] = useState<BootPhase>("loading");
+  const [init, setInit] = useState<InitResult | null>(null);
+  const [pid, setPid] = useState<string | null>(null);
+
+  // Boot: pick the client explicitly. VITE_DEMO → demo; else probe the API —
+  // reachable → adopt the first project, empty → first-run screen, unreachable
+  // → BackendUnavailable (never a silent demo fallback). Retry re-runs this.
+  const boot = useCallback(() => {
+    setPhase("loading");
+    initApi()
+      .then((res) => {
+        setInit(res);
+        if (res.unreachable) {
+          setPhase("unreachable");
+        } else if (res.needsProject) {
+          setPhase("first-run");
+        } else {
+          setPid(res.project?.id ?? null);
+          setPhase("ready");
+        }
+      })
+      .catch(() => {
+        setInit({ demo: false, unreachable: true, error: "startup probe failed" });
+        setPhase("unreachable");
+      });
   }, []);
-  if (!ready) return <div style={{ padding: 40, color: "var(--muted)" }}>Connecting to API…</div>;
+  useEffect(boot, [boot]);
+
+  if (phase === "loading") return <div style={{ padding: 40, color: "var(--muted)" }}>Connecting to API…</div>;
+  if (phase === "unreachable") return <BackendUnavailable error={init?.error} onRetry={boot} />;
+  if (phase === "first-run" || pid === null) {
+    return <FirstRun onCreated={(p) => { setPid(p.id); setPhase("ready"); }} />;
+  }
   return (
     <Routes>
-      <Route path="/" element={<Navigate to="/p/proj_demo01" replace />} />
+      <Route path="/" element={<Navigate to={`/p/${pid}`} replace />} />
       <Route path="/p/:pid/*" element={<ProjectLayout />} />
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>

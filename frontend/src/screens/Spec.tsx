@@ -1,7 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { useParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type ResponseSpec } from "../api";
-import { Badge, Button, Card } from "../ui";
+import { Badge, Button, Card, Hint } from "../ui";
 
 const TONE_PRESETS = [
   "friendly-professional",
@@ -87,17 +88,50 @@ function ListBuilder({ items, onChange, placeholder }: { items: string[]; onChan
 
 export default function Spec() {
   const qc = useQueryClient();
+  const { pid } = useParams();
+  // §7.5: the spec draft persists to localStorage per project — a reload or
+  // crash mid-edit keeps the author's work. A stored draft is only trusted
+  // while it is at least as new as the server version.
+  const draftKey = `spec-draft:${pid ?? "default"}`;
+  const justSaved = useRef(false);
   const specQ = useQuery({ queryKey: ["spec"], queryFn: () => api.getSpec() });
   const [draft, setDraft] = useState<Draft | null>(null);
   const [showDiff, setShowDiff] = useState(false);
+  // Golden examples collapse behind a toggle; null means "no explicit choice
+  // yet", in which case the section starts open only when examples exist.
+  const [examplesOpen, setExamplesOpen] = useState<boolean | null>(null);
 
   useEffect(() => {
-    if (specQ.data && !draft) setDraft(structuredClone(specQ.data));
-  }, [specQ.data, draft]);
+    if (!specQ.data || draft) return;
+    let stored: Draft | null = null;
+    try {
+      const raw = localStorage.getItem(draftKey);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Draft;
+        if (parsed && parsed.schema_version === 1 && parsed.version >= specQ.data.version) stored = parsed;
+      }
+    } catch {
+      /* corrupted draft — fall back to the server copy */
+    }
+    setDraft(structuredClone(stored ?? specQ.data));
+  }, [specQ.data, draft, draftKey]);
+
+  // Persist every draft change; skip the one write that follows a successful
+  // save (the server copy is now the truth and the stored draft is cleared).
+  useEffect(() => {
+    if (!draft) return;
+    if (justSaved.current) {
+      justSaved.current = false;
+      return;
+    }
+    localStorage.setItem(draftKey, JSON.stringify(draft));
+  }, [draft, draftKey]);
 
   const save = useMutation({
     mutationFn: (d: Draft) => api.saveSpec(d),
     onSuccess: (s) => {
+      localStorage.removeItem(draftKey);
+      justSaved.current = true;
       setDraft(structuredClone(s));
       setShowDiff(false);
       qc.invalidateQueries({ queryKey: ["spec"] });
@@ -109,6 +143,7 @@ export default function Spec() {
   const set = (patch: Partial<Draft>) => setDraft({ ...d, ...patch });
   const lintRes = lint(d);
   const diff = specQ.data ? diffSpec(specQ.data, d) : [];
+  const examplesExpanded = examplesOpen ?? d.examples.length > 0;
 
   const toggleFlow = (key: string) => {
     const flow = d.structure.flow.includes(key) ? d.structure.flow.filter((f) => f !== key) : [...d.structure.flow, key];
@@ -119,8 +154,11 @@ export default function Spec() {
     <div>
       <div className="row-flex" style={{ justifyContent: "space-between", marginBottom: 8 }}>
         <div>
-          <h1 style={{ marginBottom: 2 }}>Response Spec</h1>
-          <p style={{ marginBottom: 0 }}>“This is how I want responses to look.” Saves create a new version.</p>
+          <h1 style={{ marginBottom: 2 }}>Good responses</h1>
+          <p style={{ marginBottom: 0 }}>
+            Describe how the assistant should answer. Generated cases and their review assertions both come from
+            this — it's the bar the test set judges against.
+          </p>
         </div>
         <div className="row-flex">
           <Badge tone="info">v{d.version}</Badge>
@@ -138,7 +176,13 @@ export default function Spec() {
         </div>
       )}
 
-      <Card title="Tone">
+      <Card
+        title={
+          <span className="row-flex">
+            Tone <Hint text="The voice and style the assistant must use." />
+          </span>
+        }
+      >
         <div className="grid-2">
           <div className="field">
             <label className="fld">Preset</label>
@@ -163,7 +207,13 @@ export default function Spec() {
         </div>
       </Card>
 
-      <Card title="Structure">
+      <Card
+        title={
+          <span className="row-flex">
+            Structure <Hint text="The order and length of a good response." />
+          </span>
+        }
+      >
         <label className="fld">Response flow (click to add/remove — order shown is order enforced)</label>
         <div className="row-flex" style={{ marginBottom: 12 }}>
           {FLOW_STEPS.map((s) => (
@@ -185,10 +235,22 @@ export default function Spec() {
       </Card>
 
       <div className="grid-2">
-        <Card title="Must always include">
+        <Card
+          title={
+            <span className="row-flex">
+              Must always include <Hint text="Facts every correct response must contain — usually product policies." />
+            </span>
+          }
+        >
           <ListBuilder items={d.must_include} onChange={(must_include) => set({ must_include })} placeholder="e.g. return window is 30 days from delivery" />
         </Card>
-        <Card title="Must never include">
+        <Card
+          title={
+            <span className="row-flex">
+              Must never include <Hint text="Topics or phrases the assistant must avoid." />
+            </span>
+          }
+        >
           <label className="fld">Topics</label>
           <ListBuilder items={d.must_not_include.topics} onChange={(topics) => set({ must_not_include: { ...d.must_not_include, topics } })} placeholder="e.g. giving legal advice about consumer court" />
           <label className="fld" style={{ marginTop: 12 }}>Phrases</label>
@@ -196,7 +258,13 @@ export default function Spec() {
         </Card>
       </div>
 
-      <Card title="Format">
+      <Card
+        title={
+          <span className="row-flex">
+            Format <Hint text="Output shape and length limits." />
+          </span>
+        }
+      >
         <div className="grid-2">
           <div className="field">
             <label className="fld">Output</label>
@@ -223,7 +291,13 @@ export default function Spec() {
         </div>
       </Card>
 
-      <Card title="Refusal policy">
+      <Card
+        title={
+          <span className="row-flex">
+            Refusal policy <Hint text="What to do when users ask about forbidden topics." />
+          </span>
+        }
+      >
         <div className="grid-2">
           <div>
             <label className="fld">When trigger phrases appear, the assistant should…</label>
@@ -250,30 +324,59 @@ export default function Spec() {
         </div>
       </Card>
 
-      <Card title={`Golden examples (${d.examples.length})`} actions={<Button variant="ghost" onClick={() => set({ examples: [...d.examples, { id: `EX-${d.examples.length + 1}`, intent: "", user: "", ideal_response: "", why: "" }] })}>+ Add example</Button>}>
-        <p style={{ marginTop: 0 }}>Golden pairs anchor generation and calibrate judge assertions.</p>
-        {d.examples.map((ex, i) => (
-          <div className="ex-card" key={ex.id}>
-            <div className="row-flex" style={{ justifyContent: "space-between" }}>
-              <Badge tone="info">{ex.id}</Badge>
-              <Button variant="ghost" onClick={() => set({ examples: d.examples.filter((_, j) => j !== i) })}>✕ remove</Button>
-            </div>
-            <div className="grid-2" style={{ marginTop: 8 }}>
-              <div>
-                <label className="fld">Intent</label>
-                <input type="text" value={ex.intent} onChange={(e) => set({ examples: d.examples.map((x, j) => (j === i ? { ...x, intent: e.target.value } : x)) })} />
-                <label className="fld" style={{ marginTop: 8 }}>User utterance</label>
-                <textarea value={ex.user} onChange={(e) => set({ examples: d.examples.map((x, j) => (j === i ? { ...x, user: e.target.value } : x)) })} />
-                <label className="fld" style={{ marginTop: 8 }}>Why this is ideal</label>
-                <input type="text" value={ex.why} onChange={(e) => set({ examples: d.examples.map((x, j) => (j === i ? { ...x, why: e.target.value } : x)) })} />
+      <Card
+        title={
+          <span
+            className="row-flex"
+            style={{ cursor: "pointer", userSelect: "none" }}
+            onClick={() => setExamplesOpen(!examplesExpanded)}
+          >
+            <span style={{ width: 12, flex: "none" }}>{examplesExpanded ? "▾" : "▸"}</span>
+            Golden examples ({d.examples.length})
+            <span onClick={(e) => e.stopPropagation()}>
+              <Hint text="Hand-written perfect answers that anchor generation and calibrate judging." />
+            </span>
+          </span>
+        }
+        actions={
+          <Button
+            variant="ghost"
+            onClick={() => {
+              setExamplesOpen(true);
+              set({ examples: [...d.examples, { id: `EX-${d.examples.length + 1}`, intent: "", user: "", ideal_response: "", why: "" }] });
+            }}
+          >
+            + Add example
+          </Button>
+        }
+      >
+        {examplesExpanded && (
+          <>
+            <p style={{ marginTop: 0 }}>Golden pairs anchor generation and calibrate judge assertions.</p>
+            {d.examples.map((ex, i) => (
+              <div className="ex-card" key={ex.id}>
+                <div className="row-flex" style={{ justifyContent: "space-between" }}>
+                  <Badge tone="info">{ex.id}</Badge>
+                  <Button variant="ghost" onClick={() => set({ examples: d.examples.filter((_, j) => j !== i) })}>✕ remove</Button>
+                </div>
+                <div className="grid-2" style={{ marginTop: 8 }}>
+                  <div>
+                    <label className="fld">Intent</label>
+                    <input type="text" value={ex.intent} onChange={(e) => set({ examples: d.examples.map((x, j) => (j === i ? { ...x, intent: e.target.value } : x)) })} />
+                    <label className="fld" style={{ marginTop: 8 }}>User utterance</label>
+                    <textarea value={ex.user} onChange={(e) => set({ examples: d.examples.map((x, j) => (j === i ? { ...x, user: e.target.value } : x)) })} />
+                    <label className="fld" style={{ marginTop: 8 }}>Why this is ideal</label>
+                    <input type="text" value={ex.why} onChange={(e) => set({ examples: d.examples.map((x, j) => (j === i ? { ...x, why: e.target.value } : x)) })} />
+                  </div>
+                  <div>
+                    <label className="fld">Ideal response</label>
+                    <textarea style={{ minHeight: 130 }} value={ex.ideal_response} onChange={(e) => set({ examples: d.examples.map((x, j) => (j === i ? { ...x, ideal_response: e.target.value } : x)) })} />
+                  </div>
+                </div>
               </div>
-              <div>
-                <label className="fld">Ideal response</label>
-                <textarea style={{ minHeight: 130 }} value={ex.ideal_response} onChange={(e) => set({ examples: d.examples.map((x, j) => (j === i ? { ...x, ideal_response: e.target.value } : x)) })} />
-              </div>
-            </div>
-          </div>
-        ))}
+            ))}
+          </>
+        )}
       </Card>
 
       {showDiff && (
