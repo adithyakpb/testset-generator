@@ -1,4 +1,7 @@
-"""Demo seed: small Hinglish e-commerce project so the UI has data at first boot."""
+"""Demo seed: small Hinglish e-commerce project so a demo install has UI data
+at first boot. Opt-in via SEED_DEMO (main.startup) — real deployments boot with
+an empty projects list; multi-project tenancy/auth is a documented deferral
+(AUDIT §3.1b, roadmap §9.5 #8)."""
 DEMO_TEXTS = [
     "my order 12345 has not arrived yet, it has been 10 days. please help",
     "kya main 40 din baad return kar sakta hoon? order was a kurta",
@@ -57,9 +60,18 @@ DEMO_SPEC = {
 
 
 def seed_demo(db) -> str:
+    """Create the demo dataset: project + 20 Hinglish seed records + an active
+    response spec, with anonymize and analysis precomputed so a demo boot can
+    generate immediately. Idempotent — an existing demo project short-circuits.
+
+    Runs synchronously at boot, but only when the operator sets SEED_DEMO=1
+    (main.startup): on the pure-python fallback path this is fast; with the
+    optional nlp extras it loads cached model2vec/sklearn models (~3.6s measured)
+    — an accepted cost of explicitly asking for the demo dataset."""
     from sqlalchemy import select
 
-    from ..db import Project, ResponseSpec, SeedRecord, id as new_id
+    from ..db import Job, Project, ResponseSpec, SeedRecord, id as new_id
+    from .crypto import encrypt
     from .ingest import parse_upload
 
     existing = db.scalar(select(Project).where(Project.name == "Demo — Hinglish E-commerce Support"))
@@ -75,10 +87,23 @@ def seed_demo(db) -> str:
     lines = "\n".join(_json.dumps({"text": t}) for t in DEMO_TEXTS)
     records, _ = parse_upload("demo.jsonl", lines.encode())
     for i, r in enumerate(records):
+        # §8.1 (audit P1-2): raw text is stored ONLY encrypted (raw_text_enc) —
+        # the demo data follows the same storage contract as the upload route.
         db.add(SeedRecord(id=new_id("seed"), project_id=pid, session_id=f"demo-{i}",
-                          content_hash=r["content_hash"], text=r["text"], meta=r["meta"]))
+                          content_hash=r["content_hash"], raw_text_enc=encrypt(r["text"]),
+                          meta=r["meta"]))
     db.add(ResponseSpec(id=new_id("spec"), project_id=pid, name="E-commerce support spec",
                         version=1, doc=DEMO_SPEC, is_active=True))
+    db.commit()
+    # §8.1 structural ordering applies to the demo project too (audit P1-1):
+    # anonymize via the real job path BEFORE analysis, so a fresh install can
+    # generate immediately and the analyze/generate routes' 409 guard passes.
+    from ..jobs import run_job
+    job = Job(id=new_id("job"), project_id=pid, type="anonymize", status="queued")
+    db.add(job)
+    db.commit()
+    run_job(db, job)
+    job.status = "succeeded"
     db.commit()
     # pre-compute analysis so a fresh install can generate immediately
     from ..jobs import run_analysis

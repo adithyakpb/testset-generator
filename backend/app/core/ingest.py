@@ -12,6 +12,7 @@ import json
 
 def parse_upload(filename: str, data: bytes, max_record_chars: int = 8000) -> tuple[list[dict], list[dict]]:
     records: list[dict] = []
+    record_rows: list[int] = []  # source row index per record (duplicate rejects cite it)
     rejects: list[dict] = []
     name = (filename or "").lower()
 
@@ -28,6 +29,7 @@ def parse_upload(filename: str, data: bytes, max_record_chars: int = 8000) -> tu
             "session_id": kw.get("session_id"),
             "meta": kw.get("meta", {"source": name}),
         })
+        record_rows.append(idx)
 
     if name.endswith(".jsonl") or name.endswith(".json"):
         for i, line in enumerate(data.decode("utf-8", errors="replace").splitlines()):
@@ -55,11 +57,13 @@ def parse_upload(filename: str, data: bytes, max_record_chars: int = 8000) -> tu
         for i, line in enumerate(data.decode("utf-8", errors="replace").splitlines()):
             _add(line, i)
 
-    # dedup by content hash (keep first)
-    seen, deduped = set(), []
-    for r in records:
+    # dedup by content hash (keep first); the reject cites the duplicate's true
+    # source row index, not the running count of kept records
+    seen: set[str] = set()
+    deduped: list[dict] = []
+    for r, src_row in zip(records, record_rows):
         if r["content_hash"] in seen:
-            rejects.append({"row_index": len(deduped), "reason": "duplicate", "raw_excerpt": r["text"][:120]})
+            rejects.append({"row_index": src_row, "reason": "duplicate", "raw_excerpt": r["text"][:120]})
             continue
         seen.add(r["content_hash"])
         deduped.append(r)

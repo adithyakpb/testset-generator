@@ -1,17 +1,28 @@
-"""API smoke tests: demo project seeds on startup, upload seeds, run jobs,
-review, testset export."""
+"""API smoke tests: explicit project creation (demo seeding is opt-in via
+SEED_DEMO — see test_boot.py), seed upload, run jobs, review, testset export.
+
+CHANGED for opt-in demo seeding: this module used to assume the auto-seeded
+demo project existed at boot; it now creates its own project (with the demo
+dataset + spec) so the suite passes with SEED_DEMO unset.
+"""
 import io
+import json
 import time
 
 from fastapi.testclient import TestClient
+
+from app.core.demo import DEMO_SPEC, DEMO_TEXTS  # same dataset the demo seed uses
 
 
 def client():
     import os, tempfile
     os.environ["DATABASE_URL"] = f"sqlite:///{tempfile.mkdtemp()}/t.db"
+    # CHANGED (opt-in demo seeding): keep the gate explicitly OFF here — this
+    # module builds its own state via the API instead of the boot-time demo.
+    os.environ.pop("SEED_DEMO", None)
     # db module reads env at import; reload pattern: import fresh each test session
     from app.main import app
-    return TestClient(app).__enter__()  # enter ctx so startup (init_db, demo seed) runs
+    return TestClient(app).__enter__()  # enter ctx so startup (init_db) runs
 
 
 def wait_job(client, job_id, timeout=30):
@@ -26,14 +37,20 @@ def wait_job(client, job_id, timeout=30):
 def test_full_flow():
     c = client()
     r = c.get("/health")
-    assert r.status_code == 200
+    assert r.status_code == 200 and r.json()["db"] == "up"
 
-    # demo project exists
-    projects = c.get("/v1/projects").json()
-    demo = next(p for p in projects if "Demo" in p["name"])
-    pid = demo["id"]
+    # CHANGED (opt-in demo seeding): build the project via the API with the same
+    # legacy flat settings, dataset, and spec the demo seed uses — no reliance
+    # on a boot-time fabricated project.
+    pid = c.post("/v1/projects", json={"name": "flow-test",
+                                       "settings": {"default_cmd": 0.35, "preset": "moderate"}}).json()["id"]
+    lines = "\n".join(json.dumps({"text": t}) for t in DEMO_TEXTS)
+    r = c.post(f"/v1/projects/{pid}/seeds", files={"file": ("seeds.jsonl", io.BytesIO(lines.encode()))})
+    assert r.json()["ingested"] == len(DEMO_TEXTS)
+    spec = c.post(f"/v1/projects/{pid}/response-specs", json={"name": "ecom", "doc": DEMO_SPEC})
+    assert spec.status_code == 201, spec.text
 
-    # upload more seeds
+    # upload more seeds (plain-text upload path)
     r = c.post(f"/v1/projects/{pid}/seeds", files={"file": ("extra.txt", io.BytesIO(b"my parcel is lost since 20 days\norder 777 not delivered kya karu")), })
     assert r.json()["ingested"] == 2
 
@@ -82,7 +99,9 @@ def test_full_flow():
 
 def test_spec_validation_blocks_bad_spec():
     c = client()
-    pid = next(p["id"] for p in c.get("/v1/projects").json())
+    # CHANGED (opt-in demo seeding): create the project explicitly instead of
+    # grabbing the auto-seeded demo project
+    pid = c.post("/v1/projects", json={"name": "spec-test"}).json()["id"]
     r = c.post(f"/v1/projects/{pid}/response-specs",
                json={"name": "bad", "doc": {"must_include": [""], "must_not_include": []}})
     assert r.status_code == 422

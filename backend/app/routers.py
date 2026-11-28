@@ -1,21 +1,38 @@
 """API surface per design/04 (subset): projects, seeds, anonymize, lexicon,
-intents, response-specs, generation-jobs, test-cases (+review), testsets,
-exports (jsonl/csv), jobs/{id}."""
+intents (+PATCH rename), response-specs, generation-jobs, test-cases (+review),
+testsets, exports (jsonl/csv/deepeval/promptfoo), jobs/{id}.
+
+§8.1 guards (audit P1-1/P1-2): seeds/rejects endpoints never return or store
+raw plaintext (encrypted at rest, decrypted on read only); the analyze and
+generation routes answer 409 naming the missing stage until the project's
+anonymize stage has covered every seed."""
 import csv
 import io
 import json
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, UploadFile
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 from sqlalchemy import select
 from sqlalchemy.orm import Session
+from sqlalchemy.orm.attributes import flag_modified
 
+from .core import exporters
+from .core.crypto import decrypt, encrypt
 from .core.ingest import parse_upload
 from .core.spec_compiler import validate_spec
 from .db import (IntentCluster, Job, LexiconTerm, Project, RegisterProfile, ResponseSpec,
-                 SeedRecord, TestCase, Testset, get_db, id as new_id)
+                 SeedRecord, TestCase, Testset, UploadReject, get_db, id as new_id)
+from .jobs import StageOrderError, require_anonymized, resolve_effective
+from .settings_schema import deep_merge, migrate_legacy, resolve
 
 router = APIRouter(prefix="/v1")
+
+
+def _validation_detail(e: ValidationError) -> dict:
+    """422 detail with field paths (§8.4: validation errors include field paths)."""
+    return {"errors": [{"path": ".".join(str(p) for p in err["loc"]), "msg": err["msg"]}
+                       for err in e.errors()]}
 
 
 def _job(db: Session, jtype: str, pid: str, config: dict, seed: int | None) -> Job:
@@ -38,10 +55,41 @@ def list_projects(db: Session = Depends(get_db)):
 
 @router.post("/projects", status_code=201)
 def create_project(body: ProjectIn, db: Session = Depends(get_db)):
-    p = Project(id=new_id("proj"), name=body.name, settings=body.settings)
+    try:
+        resolve(body.settings)  # §8.6: settings validated on write; unknown keys rejected
+    except ValidationError as e:
+        raise HTTPException(422, detail=_validation_detail(e))
+    p = Project(id=new_id("proj"), name=body.name, settings=migrate_legacy(body.settings))
     db.add(p)
     db.commit()
     return {"id": p.id, "name": p.name}
+
+
+@router.get("/projects/{pid}/settings")
+def get_settings(pid: str, db: Session = Depends(get_db)):
+    """Stored settings plus the fully resolved document (defaults <- stored, §8.6)."""
+    p = db.get(Project, pid)
+    if not p:
+        raise HTTPException(404, "project not found")
+    return {"project_id": pid, "settings": p.settings or {}, "resolved": resolve(p.settings)}
+
+
+@router.put("/projects/{pid}/settings")
+def put_settings(pid: str, body: dict, db: Session = Depends(get_db)):
+    """Partial settings update: deep-merge the patch per group over the stored
+    settings, validate the RESULT against ProjectSettings (§8.6: unknown keys
+    rejected with 422 + field paths), persist the merged document."""
+    p = db.get(Project, pid)
+    if not p:
+        raise HTTPException(404, "project not found")
+    merged = deep_merge(migrate_legacy(p.settings), migrate_legacy(body))
+    try:
+        resolved = resolve(merged)
+    except ValidationError as e:
+        raise HTTPException(422, detail=_validation_detail(e))
+    p.settings = merged
+    db.commit()
+    return {"project_id": pid, "settings": merged, "resolved": resolved}
 
 
 @router.get("/projects/{pid}")
@@ -55,23 +103,60 @@ def get_project(pid: str, db: Session = Depends(get_db)):
 # ---- seeds ----
 @router.get("/projects/{pid}/seeds")
 def list_seeds(pid: str, db: Session = Depends(get_db)):
+    """§8.1 (audit P1-1): raw text is never returned — the anonymized view
+    (null before the anonymize stage) plus the PII span map."""
     rows = db.scalars(select(SeedRecord).where(SeedRecord.project_id == pid)).all()
-    return [{"id": s.id, "text": s.text, "anon_text": s.anon_text, "pii_spans": s.pii_spans} for s in rows]
+    return [{"id": s.id, "anon_text": s.anon_text, "pii_spans": s.pii_spans} for s in rows]
 
 
 @router.post("/projects/{pid}/seeds", status_code=201)
 async def upload_seeds(pid: str, file: UploadFile, db: Session = Depends(get_db)):
-    if not db.get(Project, pid):
+    p = db.get(Project, pid)
+    if not p:
         raise HTTPException(404, "project not found")
     data = await file.read()
-    records, rejects = parse_upload(file.filename or "upload.txt", data)
+    max_chars = resolve(p.settings)["ingest"]["max_record_chars"]
+    records, rejects = parse_upload(file.filename or "upload.txt", data, max_record_chars=max_chars)
     out = []
     for r in records:
-        s = SeedRecord(id=new_id("seed"), project_id=pid, **r)
+        # §8.1 (audit P1-2): raw text is stored ONLY encrypted (raw_text_enc) —
+        # the plaintext `text` column stays NULL for the row's whole life; the
+        # anonymize job decrypts in memory and applies the retention policy.
+        s = SeedRecord(id=new_id("seed"), project_id=pid, text=None,
+                       raw_text_enc=encrypt(r["text"]), content_hash=r["content_hash"],
+                       role=r["role"], turn_index=r["turn_index"],
+                       session_id=r["session_id"], meta=r["meta"])
         db.add(s)
         out.append(s.id)
+    # §8.4: rejects are persisted per project, never silently dropped — the
+    # response shape is unchanged; rows are viewable via GET /projects/{pid}/rejects.
+    # §8.1: the excerpt is encrypted at rest (decrypted only on read).
+    source = file.filename or "upload.txt"
+    for r in rejects:
+        db.add(UploadReject(id=new_id("rej"), project_id=pid, source=source,
+                            row_index=r["row_index"], reason=r["reason"],
+                            raw_excerpt=encrypt(r.get("raw_excerpt", ""))))
     db.commit()
     return {"ingested": len(out), "rejected": len(rejects), "seed_ids": out, "rejects": rejects}
+
+
+@router.get("/projects/{pid}/rejects")
+def list_rejects(pid: str, db: Session = Depends(get_db)):
+    """Persisted upload rejects (§8.4): malformed/duplicate rows with per-row
+    reasons, viewable and re-exportable from the UI; excerpts decrypt for the
+    response only — at rest they are encrypted (§8.1)."""
+    return [{"id": r.id, "source": r.source, "row_index": r.row_index, "reason": r.reason,
+             "raw_excerpt": decrypt(r.raw_excerpt or ""), "created_at": r.created_at}
+            for r in db.scalars(select(UploadReject).where(UploadReject.project_id == pid))]
+
+
+def _409_unless_anonymized(db: Session, pid: str, stage: str) -> None:
+    """§8.1 structural stage ordering (audit P1-1): 409 naming the missing
+    stage until every seed carries its anonymized view."""
+    try:
+        require_anonymized(db, pid, stage)
+    except StageOrderError as e:
+        raise HTTPException(409, detail=str(e))
 
 
 @router.post("/projects/{pid}/seeds/anonymize")
@@ -89,6 +174,7 @@ def get_lexicon(pid: str, db: Session = Depends(get_db)):
 
 @router.post("/projects/{pid}/lexicon")
 def extract_lexicon(pid: str, db: Session = Depends(get_db)):
+    _409_unless_anonymized(db, pid, "analyze")
     job = _job(db, "analyze", pid, {}, None)
     return {"id": job.id, "status": job.status}
 
@@ -97,6 +183,22 @@ def extract_lexicon(pid: str, db: Session = Depends(get_db)):
 def get_intents(pid: str, db: Session = Depends(get_db)):
     return [{"id": c.id, "label": c.label, "size": c.size, "top_terms": c.top_terms, "exemplar_ids": c.exemplar_ids}
             for c in db.scalars(select(IntentCluster).where(IntentCluster.project_id == pid))]
+
+
+class IntentRenameIn(BaseModel):
+    label: str
+
+
+@router.patch("/projects/{pid}/intents/{iid}")
+def rename_intent(pid: str, iid: str, body: IntentRenameIn, db: Session = Depends(get_db)):
+    """Intent rename (design/04 §4.3): persists the label on the cluster row.
+    The next analyze job rebuilds clusters from data and resets labels."""
+    c = db.get(IntentCluster, iid)
+    if not c or c.project_id != pid:
+        raise HTTPException(404, "intent not found")
+    c.label = body.label
+    db.commit()
+    return {"id": c.id, "label": c.label, "size": c.size, "top_terms": c.top_terms, "exemplar_ids": c.exemplar_ids}
 
 
 @router.get("/projects/{pid}/register")
@@ -133,32 +235,89 @@ def create_spec(pid: str, body: SpecIn, db: Session = Depends(get_db)):
 
 
 # ---- generation jobs ----
+class LLMCredsIn(BaseModel):
+    """BYOK (bring-your-own-key) credentials, scoped to this one job. The
+    plaintext key exists only inside this request — the router persists ONLY
+    api_key_enc (Fernet token via core.crypto); it is never stored plaintext,
+    returned, or logged (§ at-rest contract)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    api_key: str = Field(min_length=20, description="User's provider API key (stored encrypted only).")
+    model: str | None = None
+
+
 class GenJobIn(BaseModel):
-    mode: str = "single_turn"
-    count: int = 5
-    messiness: str = "moderate"
+    """Job-level knobs are optional: unset keys fall back to project settings
+    and then built-in defaults at run time (§8.6 precedence, jobs.resolve_effective).
+
+    Unknown keys are rejected (§8.6), `mode` is limited to the implemented
+    single-turn stage (multi_turn is a documented roadmap deferral), and the
+    effective config is validated at ACCEPT time (§8.4: a 202 that would only
+    fail later inside the runner is a silent failure surface)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    mode: Literal["single_turn"] = "single_turn"
+    count: int | None = None
+    messiness: Literal["mild", "moderate", "heavy"] | None = None
     cmd: float | None = None
     register_name: str | None = Field(default=None, alias="register")
     intent_ids: list[str] | None = None
-    use_llm: bool = True
+    use_llm: bool | None = None
+    variant_mode: Literal["paraphrase", "edge_case", "negative"] | None = None
     seed: int = 42
+    llm: LLMCredsIn | None = None
+
+    @field_validator("mode", mode="before")
+    @classmethod
+    def _single_turn_only(cls, v):
+        if v != "single_turn":
+            raise ValueError("multi_turn is deferred to the roadmap (v1 #1) — only 'single_turn' is supported")
+        return v
 
 
 @router.post("/projects/{pid}/generation-jobs", status_code=202)
 def create_generation_job(pid: str, body: GenJobIn, db: Session = Depends(get_db)):
-    cfg = {"mode": body.mode, "count": body.count, "messiness": body.messiness, "cmd": body.cmd,
-           "register": body.register_name, "intent_ids": body.intent_ids, "use_llm": body.use_llm}
+    project = db.get(Project, pid)
+    if not project:
+        raise HTTPException(404, "project not found")
+    cfg = {"mode": body.mode}
+    for key in ("count", "messiness", "cmd", "register", "intent_ids", "use_llm", "variant_mode"):
+        v = getattr(body, "register_name" if key == "register" else key)
+        if v is not None:  # only explicit job-level keys go in; unset -> project/defaults
+            cfg[key] = v
+    if body.llm is not None:
+        # BYOK (§ credentials flow): the plaintext key dies with this request —
+        # only the Fernet token is stored, and llm_mode="byok" makes the path
+        # visible on the job from accept time.
+        cfg["llm"] = {"api_key_enc": encrypt(body.llm.api_key), "model": body.llm.model}
+        cfg["llm_mode"] = "byok"
+    # §8.4: validate the effective job config NOW — 422 with field paths
+    # instead of accepting a 202 that fails inside the runner
+    try:
+        resolve_effective(project.settings or {}, cfg)
+    except ValidationError as e:
+        raise HTTPException(422, detail=_validation_detail(e))
+    # §8.1 structural ordering: generation requires the anonymize stage
+    _409_unless_anonymized(db, pid, "generate")
     job = _job(db, "generate", pid, cfg, body.seed)
     return {"id": job.id, "status": job.status}
 
 
 @router.get("/jobs/{job_id}")
 def job_status(job_id: str, db: Session = Depends(get_db)):
+    """Job row plus `usage` — the §8.2 rolled-up gateway totals (pinned UI
+    contract: exact keys prompt_tokens/completion_tokens/llm_calls)."""
     job = db.get(Job, job_id)
     if not job:
         raise HTTPException(404)
     return {"id": job.id, "type": job.type, "status": job.status,
-            "progress": {"done": job.progress_done, "total": job.progress_total}, "error": job.error}
+            "progress": {"done": job.progress_done, "total": job.progress_total}, "error": job.error,
+            "llm_mode": (job.config or {}).get("llm_mode"),
+            "usage": {"prompt_tokens": job.prompt_tokens or 0,
+                      "completion_tokens": job.completion_tokens or 0,
+                      "llm_calls": job.llm_calls or 0}}
 
 
 # ---- test cases ----
@@ -189,9 +348,24 @@ def get_case(pid: str, cid: str, db: Session = Depends(get_db)):
     return _case_out(c, label)
 
 
+class TurnEdit(BaseModel):
+    """One user-turn rewrite (§4.4 review edit); `turn` is 1-based."""
+
+    turn: int = Field(default=1, ge=1)
+    text: str
+
+
+class ReviewEdits(BaseModel):
+    """Typed review-edit payload (§3.2): malformed input is a 422 with field
+    paths, never a 500 from `int(...)` on unvalidated data."""
+
+    expected_response: str | None = None
+    user_turns: list[TurnEdit] | None = None
+
+
 class ReviewIn(BaseModel):
     decision: str  # approve | reject | edit
-    edits: dict | None = None
+    edits: ReviewEdits | None = None
     reason: str | None = None
 
 
@@ -207,12 +381,15 @@ def review_case(pid: str, cid: str, body: ReviewIn, db: Session = Depends(get_db
     elif body.decision == "edit":
         c.review_state = "human_revised"
         if body.edits:
-            if "expected_response" in body.edits:
-                c.expected = {**c.expected, "response": body.edits["expected_response"]}
-            if "user_turns" in body.edits:
-                for u in body.edits["user_turns"]:
-                    if 0 <= int(u.get("turn", 1)) - 1 < len(c.turns):
-                        c.turns[int(u["turn"]) - 1]["text"] = u["text"]
+            if body.edits.expected_response is not None:
+                c.expected = {**c.expected, "response": body.edits.expected_response}
+            if body.edits.user_turns:
+                for u in body.edits.user_turns:
+                    if 0 <= u.turn - 1 < len(c.turns):
+                        c.turns[u.turn - 1]["text"] = u.text
+                # in-place JSON mutation is invisible to the SQLAlchemy change
+                # tracker — without this the edit vanishes on reload
+                flag_modified(c, "turns")
     else:
         raise HTTPException(422, "decision must be approve|reject|edit")
     c.provenance = {**c.provenance, "review_reason": body.reason}
@@ -259,4 +436,9 @@ def export_testset(pid: str, tid: str, format: str = "jsonl", db: Session = Depe
             w.writerow([c.id, c.turns[0]["text"] if c.turns else "", c.expected.get("response", ""),
                         c.review_state, c.cmd, c.intent_cluster_id])
         return {"filename": f"{t.name}.csv", "content": buf.getvalue(), "media_type": "text/csv"}
-    raise HTTPException(422, "format must be jsonl|csv")
+    elif format in exporters.SUPPORTED:  # deepeval | promptfoo (§8.5 Exporter registry)
+        labels = {i.id: i.label for i in db.scalars(select(IntentCluster).where(IntentCluster.project_id == pid))}
+        filename, content, media_type = exporters.export(
+            [_case_out(c, labels.get(c.intent_cluster_id)) for c in cases], t.name, format)
+        return {"filename": filename, "content": content, "media_type": media_type}
+    raise HTTPException(422, "format must be jsonl|csv|deepeval|promptfoo")
