@@ -13,12 +13,13 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, UploadFile
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 
 from .core import exporters
 from .core.crypto import decrypt, encrypt
+from .core.demo import DEMO_PROJECT_NAME, build_demo_project
 from .core.ingest import parse_upload
 from .core.spec_compiler import validate_spec
 from .db import (IntentCluster, Job, LexiconTerm, Project, RegisterProfile, ResponseSpec,
@@ -98,6 +99,54 @@ def get_project(pid: str, db: Session = Depends(get_db)):
     if not p:
         raise HTTPException(404)
     return {"id": p.id, "name": p.name, "settings": p.settings}
+
+
+# ---- one-click demo project ----
+DEMO_CAP = 20  # spam damper threshold (see create_demo_project) — a cap, not security
+
+
+class DemoProjectIn(BaseModel):
+    """Optional body of POST /v1/demo-project — only the display name."""
+    name: str = DEMO_PROJECT_NAME
+
+
+@router.post("/demo-project", status_code=201)
+def create_demo_project(body: DemoProjectIn | None = None, db: Session = Depends(get_db)):
+    """One-click demo project (explore the full pipeline without uploading
+    data): creates a NEW project — a fresh id, never the fixed boot demo id —
+    pre-loaded with the synthetic Hinglish support seeds and the active demo
+    response spec, loaded through the exact upload storage contract (§8.1:
+    text=None, raw_text_enc=encrypt(raw), content_hash; the text is fabricated,
+    so no PII risk, but it flows through the same encrypt path for
+    consistency), then enqueues the anonymize job.
+
+    Pinned response shape (201):
+        {"id": "<proj_id>", "name": "<name>",
+         "jobs": {"anonymize": "<job_id>", "analyze": null},
+         "next": {"analyze_after": "anonymize"}}
+
+    Sequencing (§8.1): the runner's require_anonymized guard FAILS an analyze
+    job outright while any seed still lacks its anonymized view — it does not
+    wait for the anonymize job to finish. Enqueueing analyze here would
+    therefore race the poller (pickup order is created_at, second-granularity)
+    and fail outright on any deployment with more than one worker. So this
+    endpoint enqueues ONLY anonymize (jobs.analyze is null) and hands the
+    sequencing to the UI: poll jobs.anonymize, then POST
+    /v1/projects/{id}/lexicon to start analyze (the frontend's existing flow).
+    `next` carries that hint machine-readably.
+
+    Spam damper (a cheap cap for a no-auth single-tenant site — NOT security):
+    429 once more than DEMO_CAP projects whose name starts with "Demo" exist.
+    """
+    n = db.scalar(select(func.count()).select_from(Project).where(Project.name.like("Demo%"))) or 0
+    if n > DEMO_CAP:
+        raise HTTPException(429, f"demo project cap reached ({n} Demo* projects already exist) "
+                                 f"— delete old demo projects first")
+    project = build_demo_project(db, (body or DemoProjectIn()).name)
+    job = _job(db, "anonymize", project.id, {}, None)
+    return {"id": project.id, "name": project.name,
+            "jobs": {"anonymize": job.id, "analyze": None},
+            "next": {"analyze_after": "anonymize"}}
 
 
 # ---- seeds ----

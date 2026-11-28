@@ -1,7 +1,13 @@
 """Demo seed: small Hinglish e-commerce project so a demo install has UI data
 at first boot. Opt-in via SEED_DEMO (main.startup) — real deployments boot with
 an empty projects list; multi-project tenancy/auth is a documented deferral
-(AUDIT §3.1b, roadmap §9.5 #8)."""
+(AUDIT §3.1b, roadmap §9.5 #8).
+
+build_demo_project also backs POST /v1/demo-project (routers): a one-click
+demo project with a fresh id (never the fixed boot demo id), loaded through
+the exact same storage contract as the upload route (§8.1). Jobs are the
+caller's concern, so the boot path can precompute the stages synchronously
+while the endpoint enqueues them for the poller instead."""
 DEMO_TEXTS = [
     "my order 12345 has not arrived yet, it has been 10 days. please help",
     "kya main 40 din baad return kar sakta hoon? order was a kurta",
@@ -58,6 +64,56 @@ DEMO_SPEC = {
     "intent_overrides": [],
 }
 
+# boot demo project name — also seed_demo's idempotency key
+BOOT_DEMO_NAME = "Demo — Hinglish E-commerce Support"
+# POST /v1/demo-project default name (no body / no name given)
+DEMO_PROJECT_NAME = "Demo project"
+
+
+def build_demo_project(db, name: str = DEMO_PROJECT_NAME):
+    """Create a demo project: the Project row + the 20 Hinglish seed records +
+    the active demo response spec (version 1), committed. Returns the Project
+    so the caller can enqueue jobs.
+
+    Seeds go through the SAME storage contract as the upload route (§8.1,
+    audit P1-2): parse_upload first, then raw text stored ONLY as
+    raw_text_enc=encrypt(raw) with the plaintext `text` column NULL and the
+    pinned content_hash; any reject row is persisted, never silently dropped
+    (§8.4 — the demo texts are all valid today, so this is defensive parity).
+    The demo data is fabricated (no PII risk) but flows through the same
+    encrypt path for consistency.
+
+    Runs NO job: seed_demo (boot) anonymizes + analyzes synchronously so a
+    fresh install can generate immediately; POST /v1/demo-project enqueues
+    anonymize only and lets the UI chain analyze (the §8.1 runner guard fails
+    an early analyze job outright — see routers.create_demo_project)."""
+    from ..db import Project, ResponseSpec, SeedRecord, UploadReject, id as new_id
+    from .crypto import encrypt
+    from .ingest import parse_upload
+
+    import json as _json
+
+    pid = new_id("proj")
+    project = Project(id=pid, name=name, settings={"default_cmd": 0.35, "preset": "moderate"})
+    db.add(project)
+    lines = "\n".join(_json.dumps({"text": t}) for t in DEMO_TEXTS)
+    records, rejects = parse_upload("demo.jsonl", lines.encode())
+    for i, r in enumerate(records):
+        # §8.1 (audit P1-2): raw text is stored ONLY encrypted (raw_text_enc) —
+        # the demo rows follow the upload route's storage contract exactly
+        # (text=None, content_hash, encrypted raw).
+        db.add(SeedRecord(id=new_id("seed"), project_id=pid, text=None, session_id=f"demo-{i}",
+                          content_hash=r["content_hash"], raw_text_enc=encrypt(r["text"]),
+                          meta=r["meta"]))
+    for r in rejects:  # §8.4: rejects are persisted per project, never dropped
+        db.add(UploadReject(id=new_id("rej"), project_id=pid, source="demo.jsonl",
+                            row_index=r["row_index"], reason=r["reason"],
+                            raw_excerpt=encrypt(r.get("raw_excerpt", ""))))
+    db.add(ResponseSpec(id=new_id("spec"), project_id=pid, name="E-commerce support spec",
+                        version=1, doc=DEMO_SPEC, is_active=True))
+    db.commit()
+    return project
+
 
 def seed_demo(db) -> str:
     """Create the demo dataset: project + 20 Hinglish seed records + an active
@@ -70,31 +126,13 @@ def seed_demo(db) -> str:
     — an accepted cost of explicitly asking for the demo dataset."""
     from sqlalchemy import select
 
-    from ..db import Job, Project, ResponseSpec, SeedRecord, id as new_id
-    from .crypto import encrypt
-    from .ingest import parse_upload
+    from ..db import Job, Project, id as new_id
 
-    existing = db.scalar(select(Project).where(Project.name == "Demo — Hinglish E-commerce Support"))
+    existing = db.scalar(select(Project).where(Project.name == BOOT_DEMO_NAME))
     if existing:
         return existing.id
 
-    import json as _json
-
-    pid = new_id("proj")
-    project = Project(id=pid, name="Demo — Hinglish E-commerce Support",
-                      settings={"default_cmd": 0.35, "preset": "moderate"})
-    db.add(project)
-    lines = "\n".join(_json.dumps({"text": t}) for t in DEMO_TEXTS)
-    records, _ = parse_upload("demo.jsonl", lines.encode())
-    for i, r in enumerate(records):
-        # §8.1 (audit P1-2): raw text is stored ONLY encrypted (raw_text_enc) —
-        # the demo data follows the same storage contract as the upload route.
-        db.add(SeedRecord(id=new_id("seed"), project_id=pid, session_id=f"demo-{i}",
-                          content_hash=r["content_hash"], raw_text_enc=encrypt(r["text"]),
-                          meta=r["meta"]))
-    db.add(ResponseSpec(id=new_id("spec"), project_id=pid, name="E-commerce support spec",
-                        version=1, doc=DEMO_SPEC, is_active=True))
-    db.commit()
+    pid = build_demo_project(db, BOOT_DEMO_NAME).id
     # §8.1 structural ordering applies to the demo project too (audit P1-1):
     # anonymize via the real job path BEFORE analysis, so a fresh install can
     # generate immediately and the analyze/generate routes' 409 guard passes.
