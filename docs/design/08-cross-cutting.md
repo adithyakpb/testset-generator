@@ -6,7 +6,7 @@
 - **Raw text at rest:** uploads and raw views are encrypted at rest (AES-GCM, key derived from `SECRET_KEY`). Retention is per-project and optional: `retain_raw: never | until_curated | forever` (default `until_curated`); a scheduled purge deletes raw blobs when the policy expires. Anonymized views and generated cases are always retained.
 - **Secrets:** only `SECRET_KEY` and provider keys (`LLM_API_KEY`) live in env vars — never in the DB, never logged, never exported in testsets or provenance blobs.
 - **Auth (single-tenant, v1):** two roles (`admin`, `member`), session-cookie auth backed by a single `users` table; optional `AUTH_DISABLED=true` for local/CLI use. No SSO, no orgs — see §01 out-of-scope.
-- **Default posture:** docker compose binds only to the host's LAN interface (no `0.0.0.0` cloud exposure); no TLS termination in compose (reverse-proxy is the user's job); CORS locked to the served SPA origin. Data stays in the deployer's volume; offline profile (`LLM_PROVIDER=ollama`) makes zero external calls.
+- **Default posture:** docker compose binds api/web to loopback only (`BIND_IP=127.0.0.1` default — stricter than the original LAN-bind posture); public access is exclusively via the Cloudflare Tunnel; no TLS termination in compose (the tunnel or a reverse proxy is the user's job); CORS locked to the served SPA origin. Data stays in the deployer's volume; offline profile (`LLM_PROVIDER=ollama`) makes zero external calls.
 
 ## 8.2 LLM Call Handling
 
@@ -51,10 +51,12 @@ Environment variables (from §2.4) + per-project settings JSON; no config file r
 | `DATABASE_URL` | Postgres connection (incl. pgvector) |
 | `SECRET_KEY` | Cookie signing + at-rest encryption key derivation |
 | `DATA_DIR` | Local volume for uploads, corpora, exports |
-| `LLM_PROVIDER` / `LLM_MODEL` | Gateway default routing (`openai` / `anthropic` / `ollama`) |
-| `LLM_API_KEY` | Provider API key (not required for ollama) |
+| `LLM_PROVIDER` / `LLM_MODEL` | Gateway default routing (`mock` / `openai` / `openrouter` / `anthropic` / `ollama`; openrouter's free-model default: `google/gemma-4-26b-a4b-it:free`) |
+| `LLM_API_KEY` | Provider API key (not required for ollama; empty → deterministic drafts, never a 401) |
 | `OLLAMA_BASE_URL` | Local provider endpoint |
 | `AUTH_DISABLED` | Skip auth for local/CLI use (default `false`) |
+
+- **BYOK (bring-your-own-key):** users may attach an OpenRouter key per generation job — encrypted at rest with the job config, never returned or logged, and by default stored only in the user's browser (the Generate screen) rather than in server env. Jobs report `llm_mode` = `byok` (caller's key) / `server` (operator's key) / `off` (no key anywhere → deterministic drafts).
 
 - **Per-project settings JSON** (single `settings` column on the project row): anonymization knobs (`entity_types`, `allow_list`, `retain_raw`), generation defaults (`n_per_cluster`, `cmd`, `register`), transform preset + per-op params, rollout dials/stopping rules, export defaults. Validated against a Pydantic schema on write; knobs are documented in §5 per stage.
 - **Precedence:** job-level params > project settings > env-var defaults. Unknown keys are rejected, not ignored.

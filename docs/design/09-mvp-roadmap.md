@@ -36,6 +36,37 @@ Uses, from the other sections:
 - **More language pairs** for code-mixing beyond Hinglish; pluggable pair config (LID model, transliteration, LID-tuned verification).
 - Regression dashboards; SSO/multi-tenancy if self-host demand appears.
 
+## 9.3b Deferred platform work (documented deferrals)
+
+Promises made in design/04 §4, design/08 §8, and GOALS §3 that the MVP slice
+does not implement. Recorded here — per the build audit (§3.1b
+"missing-undocumented") — so each absence is a decision with a target phase,
+not silent drift. **v1.x** = the next build phase, interleaved with the §9.2
+list; **Later** = §9.3.
+
+| Deferred | Source | Target | Rationale |
+|---|---|---|---|
+| Session auth, `users` table, two roles, `AUTH_DISABLED` | §8.1, §8.6 | v1.x | demo runs single-tenant; the frontend "role" toggle is a local stand-in until self-host needs real users |
+| Test-case revisions (edits create a revision; never silently overwritten) | §4.1, design/03 §3.3 | v1.x | needs a `test_case_revisions` table + review write path; review edits currently mutate cases in place |
+| Jobs cancel + `partial` artifacts | §2.2, §4.5, §8.4 | v1.x | the `partial` status exists in the schema but nothing sets it; needs a cancel flag checked between steps |
+| Pagination (`?limit&cursor`) + RFC 7807 `problem+json` error shape | §4.1, §8.4 | v1.x | list endpoints are unbounded and errors use FastAPI's `{"detail"}` shape — fine at demo scale, not at self-host scale |
+| Scheduled retention purge of raw views | §8.1 | v1.x | purge currently happens only when an anonymize job runs; the §8.1 scheduler tick is missing |
+| Pin-as-example flow (`use_as_example` → few-shot anchors) | §5.7, §6.2c | v1 (§9.2 #2) | ships with the spec authoring UI: `spec_examples` + human-revised anchors are that item's declared scope |
+| Eval-metric concept (choose a generic/BYO metric; generate for it) | GOALS §3 | v1.x | small schema + prompt wiring riding on response specs; the eval *runner* itself stays §9.3 Later |
+| Pasted-text + Parquet ingest | §5.1, §9.1 | v1.x | ingest handles csv/jsonl/txt only, yet Parquet is named in the MVP slice — a format branch + a paste-textarea path |
+| Knobs: `surrogate_locale`, `sample_size`, `auto_approve`, `dedup_threshold`, `temperature` | §5.1, §5.4, §5.7 | v1.x | mostly schema/UI plumbing; `temperature` is a one-line gateway param, `surrogate_locale` needs a per-locale surrogate bank |
+| Structured JSON logs, `request_id` propagation, `/metrics` | §8.3 | v1.x | self-host ops hardening; plain-text logging is acceptable for the demo |
+| `LANGUAGE_PAIRS` / `TransformOp` registries | §8.5 | Later | extensibility substrate for §9.3 "more language pairs" and the §9.5 #3 transform-configurability question |
+
+**Shipped from this ledger (2026-11-28):** the self-host LLM BYO-key flow
+(§9.5 #7) — SHIPPED as BYOK: per-generation OpenRouter keys entered in the
+Generate screen (stored browser-side by default, encrypted at rest in the job
+config, never returned or logged), `openrouter` as a first-class server
+provider (free-model default `google/gemma-4-26b-a4b-it:free`), and
+deterministic degradation (`llm_mode="off"`) when no key exists anywhere —
+resolving §9.5 open question #7 in favor of "own keys alongside every
+provider".
+
 ## 9.4 Sequencing rationale
 
 - **Differentiators first**: anonymize→lexicon→noise+CMD is the demo thesis; everything else is commodity testset tooling.
@@ -53,4 +84,4 @@ Uses, from the other sections:
 5. **Anonymization threshold defaults**: conservative (more masked, less realistic) vs permissive (better synthesis, more leak risk) — where do we set the factory default?
 6. **Intent cluster editing scope at MVP**: rename-only, or merge/split in the demo UI (adds API surface)?
 7. **Self-host LLM BYO-key flow**: support own OpenAI/Anthropic keys alongside the offline profile, or offline-only for the demo deployment?
-8. **Demo tenancy**: single shared demo project on testsets.adithyakpb.com, or per-signup projects (needs user lifecycle earlier than otherwise planned)?
+8. **Demo tenancy**: single shared demo project on testsets-generator.adithyakpb.com, or per-signup projects (needs user lifecycle earlier than otherwise planned)?

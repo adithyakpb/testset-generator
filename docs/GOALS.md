@@ -1,6 +1,6 @@
 # Testset Generator — Goals & Sub-Goals
 
-A self-hostable tool (Docker) with a web demo UI hosted at testsets.adithyakpb.com for generating test datasets ("testsets") for LLM-powered applications.
+A self-hostable tool (Docker) with a web demo UI hosted at testsets-generator.adithyakpb.com for generating test datasets ("testsets") for LLM-powered applications.
 
 ## 1. Core: Realistic Human-Input Test Cases
 - Mimic real human input, seeded by **anonymised production data** (logs, chats, tickets).

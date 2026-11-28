@@ -6,19 +6,22 @@ React + TypeScript + Vite, **shadcn/ui** (Radix + Tailwind) for components, **Ta
 
 ## 7.2 Screen inventory
 
-| # | Screen | Route | Notes |
-|---|---|---|---|
-| 1 | Connect / Upload | `/p/:pid/data` | Connector list (admin-managed credentials), file upload (CSV/JSONL/text). Shows anonymization status per seed source. |
-| 2 | Seeds & Anonymization | `/p/:pid/seeds` | Seed table (source, count, PII-scan status), "Run anonymization" → job progress bar. |
-| 3 | Analysis view | `/p/:pid/analysis` | Tabs: **Lexicon** (terms/variants table, "extract" button), **Intents** (clusters, rename/merge inline). |
-| 4 | Response spec editor | `/p/:pid/spec` | Form-based per §6.4: tone preset+textarea, flow chips, list builders, format control, refusal builder, example cards, override panel. Save → diff modal → new version. |
-| 5 | Generation wizard | `/p/:pid/generate` | Stepper: mode (single/multi-turn) → count + seed filter → messiness preset → CMD slider → personas → (multi-turn) behavior dials → confirm. Submits async job. |
-| 6 | Review queue | `/p/:pid/review` | Case cards: conversation view, expected response, assertions. Approve / Reject / Edit (inline + reason). **Before/after transform inspection** (user turn: pre/post messiness pipeline). Filters: intent, persona, cmd, status. |
-| 7 | Testsets & versions | `/p/:pid/testsets` | List + detail: pinned spec version, case counts, changelog, coverage heatmap (intent × persona). |
-| 8 | Exports | `/p/:pid/testsets/:tsid/exports` | Format picker (JSONL / CSV / DeepEval / Promptfoo), download link, export history. |
-| 9 | Admin: users & keys | `/admin` | admin-only. Users table, issue/revoke API keys, connector credentials, delete-data actions. |
+> **Updated Nov 2026 (UX consolidation):** the sidebar was reduced from 8 items to 6
+> task-oriented destinations; the 7 pipeline stages live *inside* them and stay
+> visible as a global strip under the top bar (`frontend/src/pipeline.tsx`). Legacy
+> routes redirect. Screens per stage:
 
-Project switcher in the top bar; all screens scoped to a project.
+| # | Nav item | Route | Contains |
+|---|---|---|---|
+| 0 | Home | `/p/:pid` | "Next up" hero (real next-step guidance), pipeline overview, review-queue summary, spec summary. |
+| 1 | Your data | `/p/:pid/data` | Stage 1 Upload (incl. collapsible "Upload issues" rejects), stage 2 Mask personal data (run anonymization + progress), stage 3 Vocabulary & intents (lexicon/intents tabs, run extraction, inline rename — absorbed the old `/analysis` screen). |
+| 2 | Good responses | `/p/:pid/spec` | Response spec editor (tone, structure, must/must-not include, format, refusal, golden examples — examples collapse when empty). Save → diff modal → new version. |
+| 3 | Test cases | `/p/:pid/cases/generate`, `/p/:pid/cases/review` | Generate: readiness gate + real 3-step wizard (volume → realism → confirm) + job progress; Review: filters, keyboard curation (j/k/a/r/e), bulk approve, modal reject reason. |
+| 4 | Export | `/p/:pid/export` | Download-first (JSONL / CSV / DeepEval / Promptfoo), guided bundle ("testset") creation from approved cases, bundle table, persisted recent-exports history. |
+| 5 | Advanced | `/p/:pid/advanced` | Collapsible per-stage default panels (ingest, anonymize, analysis, generation defaults, transforms, export, privacy) with plain-language hints. |
+
+Legacy routes kept working: `/analysis` → `/data`, `/generate` → `/cases/generate`,
+`/review` → `/cases/review`, `/testsets` → `/export`, `/settings` → `/advanced`.
 
 ## 7.3 User flows
 
