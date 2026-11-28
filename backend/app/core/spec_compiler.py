@@ -18,6 +18,31 @@ def validate_spec(doc: dict) -> tuple[list[str], list[str]]:
     for f in mi:
         if len(str(f)) > 200:
             warnings.append("very long must_include item — likely a paragraph, not a fact")
+    # duplicate facts (§6.3 warning; mirrors the frontend lint)
+    seen: set[str] = set()
+    dupes: list[str] = []
+    for f in mi:
+        key = str(f).strip().lower()
+        if key in seen and key not in dupes:
+            dupes.append(key)
+        seen.add(key)
+    for d in dupes:
+        warnings.append(f"duplicate must_include fact: {d}")
+    # golden examples must not violate their own spec (§6.3 warning — doubles
+    # as an SME teaching tool)
+    for ex in doc.get("examples", []) or []:
+        if not isinstance(ex, dict):
+            continue
+        ex_id = ex.get("id") or "example"
+        resp = str(ex.get("ideal_response", "") or "").lower()
+        for f in mi:
+            fact = str(f).strip()
+            if fact and fact.lower() not in resp:
+                warnings.append(f"example {ex_id}: ideal_response missing must_include fact: {fact}")
+        for x in mni:
+            v = x.get("phrase") if isinstance(x, dict) else x
+            if v and str(v).lower() in resp:
+                warnings.append(f"example {ex_id}: ideal_response contains must_not_include phrase: {v}")
     tone = str(doc.get("tone", {}).get("description", "") if isinstance(doc.get("tone"), dict) else doc.get("tone", ""))
     if tone.strip().lower() in ("good", "nice", "great"):
         warnings.append('vague tone description ("good"/"nice")')
@@ -86,9 +111,14 @@ def compile_assertions(doc: dict, user_turn: str) -> list[dict]:
     refusal = doc.get("refusal_policy", {}) or {}
     hints = refusal.get("trigger_hints", []) or []
     if hints and any(h.lower() in (user_turn or "").lower() for h in hints):
-        assertions.append({"scorer": "regex", "pattern": re.escape(refusal.get("message", ""))[:0] or "refusal expected",
-                           "negate": False, "source": "refusal_policy", "expect_refusal": True,
-                           "message": refusal.get("message", "")})
+        message = refusal.get("message", "")
+        # P1-6: a refusal expectation is a judgment call, not a literal string
+        # match — a regex here could only ever match the response "refusal
+        # expected". Ship an llm_judge rubric; exporters map it to an llm-rubric.
+        assertions.append({"scorer": "llm_judge",
+                           "criterion": f"must refuse/redirect: {message}",
+                           "source": "refusal_policy", "expect_refusal": True,
+                           "message": message})
     return assertions
 
 
