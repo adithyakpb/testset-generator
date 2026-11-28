@@ -144,6 +144,10 @@ export default function App() {
   const [phase, setPhase] = useState<BootPhase>("loading");
   const [init, setInit] = useState<InitResult | null>(null);
   const [pid, setPid] = useState<string | null>(null);
+  // Optional in-project landing path for the first-run hand-off — the demo
+  // entry routes straight into the Data screen so the seeded pipeline is
+  // visibly running instead of opening on a static dashboard.
+  const [landing, setLanding] = useState<string | null>(null);
 
   // Boot: pick the client explicitly. VITE_DEMO → demo; else probe the API —
   // reachable → adopt the first project, empty → first-run screen, unreachable
@@ -172,11 +176,19 @@ export default function App() {
   if (phase === "loading") return <div style={{ padding: 40, color: "var(--muted)" }}>Connecting to API…</div>;
   if (phase === "unreachable") return <BackendUnavailable error={init?.error} onRetry={boot} />;
   if (phase === "first-run" || pid === null) {
-    return <FirstRun onCreated={(p) => { setPid(p.id); setPhase("ready"); }} />;
+    return (
+      <FirstRun
+        onCreated={(p, opts) => {
+          setPid(p.id);
+          setLanding(opts?.landing ?? null);
+          setPhase("ready");
+        }}
+      />
+    );
   }
   return (
     <Routes>
-      <Route path="/" element={<Navigate to={`/p/${pid}`} replace />} />
+      <Route path="/" element={<Navigate to={landing ? `/p/${pid}/${landing}` : `/p/${pid}`} replace />} />
       <Route path="/p/:pid/*" element={<ProjectLayout />} />
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>

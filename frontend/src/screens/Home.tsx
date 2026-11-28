@@ -1,7 +1,9 @@
-import { Link, useParams } from "react-router-dom";
-import { useQuery } from "@tanstack/react-query";
+import { useState } from "react";
+import { Link, useNavigate, useParams } from "react-router-dom";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, demoMode } from "../api";
-import { Badge, Card, Empty, EmptyAction } from "../ui";
+import { setDemoHandoff } from "../demoHandoff";
+import { Badge, Button, Card, Empty, EmptyAction } from "../ui";
 import { usePipelineStatus } from "../pipeline";
 
 /** Why each pipeline stage matters, in plain language — keyed by the step keys
@@ -23,7 +25,7 @@ const WHY: Record<string, string> = {
 export default function Home() {
   const { pid = "" } = useParams();
   const base = `/p/${pid}`;
-  const { steps, nextStep, caseCount, approved, pending, rejected, loading } = useHomeCounts();
+  const { steps, nextStep, caseCount, approved, pending, rejected, seedCount, loading } = useHomeCounts();
 
   const spec = useQuery({ queryKey: ["spec"], queryFn: () => api.getSpec(), retry: false });
   const rejectedCount = rejected;
@@ -105,10 +107,15 @@ export default function Home() {
         <div style={{ display: "grid", gap: 16, alignContent: "start" }}>
           <Card title="Review queue">
             {caseCount === 0 ? (
-              <EmptyAction to={`${base}/cases/generate`} label="Open the Generate wizard →">
-                No cases yet — the Generate wizard creates a batch of realistic test cases from
-                your data.
-              </EmptyAction>
+              <>
+                <EmptyAction to={`${base}/cases/generate`} label="Open the Generate wizard →">
+                  No cases yet — the Generate wizard creates a batch of realistic test cases from
+                  your data.
+                </EmptyAction>
+                {/* Only for a completely empty project (zero seeds AND zero cases):
+                    once real data exists the demo entry would only distract. */}
+                {seedCount === 0 && !loading && <ExploreDemoLink />}
+              </>
             ) : (
               <>
                 <div className="row-flex" style={{ marginBottom: 10 }}>
@@ -164,4 +171,44 @@ function useHomeCounts() {
   const cases = useQuery({ queryKey: ["cases"], queryFn: () => api.listCases() });
   const rejected = cases.data?.filter((c) => c.status === "rejected").length ?? 0;
   return { ...status, rejected };
+}
+
+/** Secondary "try the demo" action for a completely empty project: one click
+ *  seeds a demo project server-side (POST /v1/demo-project) and jumps into its
+ *  running pipeline — the same entry the first-run screen offers. */
+function ExploreDemoLink() {
+  const qc = useQueryClient();
+  const navigate = useNavigate();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const explore = () => {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    api
+      .createDemoProject()
+      .then((r) => {
+        setDemoHandoff({
+          pid: r.id,
+          anonymizeJobId: r.jobs.anonymize ?? null,
+          analyzeJobId: r.jobs.analyze ?? null,
+        });
+        // A different project id — refresh the pinned project-name cache
+        // (staleTime: Infinity) before the layout re-renders under the new pid.
+        void qc.invalidateQueries({ queryKey: ["project"] });
+        navigate(`/p/${r.id}/data`);
+      })
+      .catch((e: unknown) => {
+        setError(e instanceof Error ? e.message : String(e));
+        setBusy(false);
+      });
+  };
+  return (
+    <div style={{ marginTop: 12, display: "grid", gap: 6, justifyItems: "center" }}>
+      <Button variant="ghost" disabled={busy} onClick={explore}>
+        {busy ? "Preparing demo…" : "or explore with demo data — no upload needed"}
+      </Button>
+      {error && <p className="err-hint">{error}</p>}
+    </div>
+  );
 }

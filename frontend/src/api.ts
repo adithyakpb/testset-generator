@@ -378,12 +378,32 @@ export function mergeSettings(base: SettingsDoc, partial: SettingsPartial): Sett
   return out as unknown as SettingsDoc;
 }
 
+/** POST /v1/demo-project response (pinned contract): the freshly created
+ * project plus the job stubs the backend enqueued upfront. `jobs.anonymize`
+ * carries the enqueued anonymize job id; `jobs.analyze` is present ONLY when
+ * the backend enqueued analysis upfront — its absence selects the chained
+ * flow (the client must trigger extraction via extractLexicon(pid) once
+ * anonymize succeeds). Any other keys (e.g. a "next" hint) are ignored. */
+export interface DemoProjectCreated {
+  id: string;
+  name: string;
+  jobs: {
+    anonymize?: string;
+    analyze?: string;
+    [key: string]: unknown;
+  };
+}
+
 export interface ApiClient {
   role: () => Role;
   setRole: (r: Role) => void;
   getProject: () => Promise<Project>;
   /** POST /v1/projects {name} → {id, name} — pins the created project as active. */
   createProject: (name: string) => Promise<Project>;
+  /** POST /v1/demo-project {name?} — one-click demo entry: the backend seeds a
+   * project and enqueues its pipeline jobs (anonymize always; analyze only in
+   * the upfront flow). Pins the created project as active. */
+  createDemoProject: (name?: string) => Promise<DemoProjectCreated>;
   listSeeds: () => Promise<Seed[]>;
   addSeed: (file: File) => Promise<Seed>;
   /** POST /projects/{pid}/seeds/anonymize — returns the job stub. */
@@ -467,6 +487,31 @@ class HttpApi implements ApiClient {
     const p = await req<Project>("/projects", { method: "POST", body: JSON.stringify({ name }) });
     this.pid = p.id;
     return p;
+  }
+
+  /** POST /v1/demo-project — creates the seeded demo project and pins it as
+   * the active one. Normalized defensively: `jobs` (and each key inside it)
+   * may be absent per the contract, and a job field may arrive as a bare id
+   * or a full job stub. */
+  async createDemoProject(name?: string): Promise<DemoProjectCreated> {
+    const out = await req<DemoProjectCreated>("/demo-project", {
+      method: "POST",
+      body: JSON.stringify(name?.trim() ? { name: name.trim() } : {}),
+    });
+    const stubId = (v: unknown): string | undefined => {
+      if (typeof v === "string") return v;
+      if (v && typeof v === "object" && typeof (v as { id?: unknown }).id === "string") {
+        return (v as { id: string }).id;
+      }
+      return undefined;
+    };
+    const raw = (out.jobs ?? {}) as Record<string, unknown>;
+    this.pid = out.id;
+    return {
+      id: out.id,
+      name: out.name,
+      jobs: { anonymize: stubId(raw.anonymize), analyze: stubId(raw.analyze) },
+    };
   }
 
   async getProject() {
@@ -1404,6 +1449,15 @@ class DemoApi implements ApiClient {
   async createProject(name: string) {
     void name; // demo has a single fixed project — creation is a no-op
     return DEMO_PROJECT;
+  }
+  async createDemoProject(name?: string) {
+    void name; // demo has a single fixed project — no name to apply
+    // Standalone demo: fake the server-side seeding by enqueueing an anonymize
+    // job over the demo store's seeds, so the flow after navigation shows live
+    // progress. No analyze job upfront — the chained flow (trigger extraction
+    // after anonymize succeeds) is exercised here too.
+    const id = this.startJob("anonymize", Math.max(store.seeds.length, 1));
+    return { id: DEMO_PROJECT.id, name: DEMO_PROJECT.name, jobs: { anonymize: id } };
   }
   async listSeeds() {
     return store.seeds;

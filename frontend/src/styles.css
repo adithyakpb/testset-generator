@@ -461,3 +461,11 @@ input[type="range"]:disabled { opacity: 0.4; }
 
 /* Home pipeline rows are <Link>s styled as rows — give them a hover affordance */
 a.stage-done:hover, a.stage-active:hover, a[class*="stage-"]:hover { color: var(--accent); }
+
+/* ── FirstRun secondary action: "Explore with demo data" ─────────────── */
+/* Visibly subordinate to the primary create form: divider, centered, quieter */
+.alt-action {
+  margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--border);
+  display: grid; gap: 8px; justify-items: center; text-align: center;
+}
+.alt-hint { margin: 0; color: var(--muted); font-size: 0.85rem; }

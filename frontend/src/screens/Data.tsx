@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Link, useLocation, useParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, pollJob, type Intent, type Job, type Seed } from "../api";
+import { useDemoHandoff } from "../demoHandoff";
 import { Badge, Button, Card, Empty, EmptyAction, Hint, Modal, Progress, StageSection } from "../ui";
 
 const KIND_TONE: Record<Seed["pii_status"], "ok" | "warn" | "bad"> = {
@@ -36,6 +37,13 @@ export default function Data() {
   const [tab, setTab] = useState<"lexicon" | "intents">("lexicon");
   const [anonJob, setAnonJob] = useState<Job | null>(null);
   const [extractJob, setExtractJob] = useState<Job | null>(null);
+  // "Explore with demo data" hand-off: POST /v1/demo-project enqueues jobs
+  // server-side before navigating here — merge those job snapshots with the
+  // locally started ones (local wins) so the seeded pipeline shows running
+  // progress the moment the user lands.
+  const handoff = useDemoHandoff(pid ?? "");
+  const shownAnonJob = anonJob ?? handoff.anonJob;
+  const shownExtractJob = extractJob ?? handoff.extractJob;
   const [err, setErr] = useState<string | null>(null);
   // Rename-intent dialog state — replaces the old window.prompt flow.
   const [renaming, setRenaming] = useState<Intent | null>(null);
@@ -49,8 +57,8 @@ export default function Data() {
   const rejectsOpen = showRejects ?? rejectCount > 0;
   const lexiconCount = lexicon.data?.length ?? 0;
   const intentCount = intents.data?.length ?? 0;
-  const anonJobRunning = anonJob?.status === "queued" || anonJob?.status === "running";
-  const extractJobRunning = extractJob?.status === "queued" || extractJob?.status === "running";
+  const anonJobRunning = shownAnonJob?.status === "queued" || shownAnonJob?.status === "running";
+  const extractJobRunning = shownExtractJob?.status === "queued" || shownExtractJob?.status === "running";
 
   // The guided flow cross-references stages with in-page links (#stage-upload);
   // SPA navigation doesn't scroll natively, so do it here.
@@ -266,18 +274,18 @@ export default function Data() {
                 ✓ All sources anonymized — raw text has been masked (per the retention policy in Settings).
               </p>
             )}
-            {anonJobRunning && anonJob && (
+            {anonJobRunning && shownAnonJob && (
               <div style={{ marginTop: 12 }}>
-                <Progress done={anonJob.progress.done} total={anonJob.progress.total} />
+                <Progress done={shownAnonJob.progress.done} total={shownAnonJob.progress.total} />
               </div>
             )}
-            {anonJob?.status === "succeeded" && !allAnonymized && (
+            {shownAnonJob?.status === "succeeded" && !allAnonymized && (
               <p style={{ color: "var(--warn)", fontSize: "0.85rem" }}>
                 Anonymize job finished — some sources still report pending anonymization; re-run if new seeds were uploaded.
               </p>
             )}
-            {anonJob?.status === "failed" && (
-              <p style={{ color: "var(--bad)" }}>Anonymization failed: {anonJob.error}</p>
+            {shownAnonJob?.status === "failed" && (
+              <p style={{ color: "var(--bad)" }}>Anonymization failed: {shownAnonJob.error}</p>
             )}
             {runAnonymize.isError && (
               <p style={{ color: "var(--bad)" }}>{runAnonymize.error instanceof Error ? runAnonymize.error.message : String(runAnonymize.error)}</p>
@@ -352,12 +360,12 @@ export default function Data() {
           </button>
         </div>
 
-        {extractJobRunning && extractJob && (
+        {extractJobRunning && shownExtractJob && (
           <Card title="Extraction job">
-            <Progress done={extractJob.progress.done} total={extractJob.progress.total} />
+            <Progress done={shownExtractJob.progress.done} total={shownExtractJob.progress.total} />
           </Card>
         )}
-        {extractJob?.status === "failed" && <p style={{ color: "var(--bad)" }}>Extraction failed: {extractJob.error}</p>}
+        {shownExtractJob?.status === "failed" && <p style={{ color: "var(--bad)" }}>Extraction failed: {shownExtractJob.error}</p>}
         {err && <p style={{ color: "var(--bad)" }}>{err}</p>}
 
         {tab === "lexicon" &&
