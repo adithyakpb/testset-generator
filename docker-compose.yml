@@ -4,11 +4,20 @@
 #   api     — FastAPI + Postgres; background jobs run in the same container
 #             (worker merged into api: a simple `jobs` table queue polled by a
 #             background task loop — no Celery/Redis for v1, per design 02.2).
+#             NOTE: this deliberately deviates from design 02 §2.4's separate
+#             `worker` service — a single api container is the documented v1
+#             shape (see the deviation note in docs/AUDIT.md §3.1b).
 #   web     — React SPA (nginx serving the built bundle; frontend/Dockerfile).
 #   postgres— Postgres with pgvector (state + embeddings).
 #
 # The api image is built from backend/Dockerfile, the web image from
 # frontend/Dockerfile (both are built by their respective agents).
+#
+# Exposure posture (design 08 §8.1): every published host port binds to
+# ${BIND_IP:-127.0.0.1} — loopback only, so nothing is reachable from the
+# LAN/internet directly. The Cloudflare Tunnel (targets http://localhost:
+# 8096) is the only public path. Set BIND_IP=0.0.0.0 in .env only if you
+# deliberately want LAN access.
 
 services:
   api:
@@ -19,16 +28,38 @@ services:
       # --- design 02.4 env wiring ---
       DATABASE_URL: postgresql+psycopg://postgres:${POSTGRES_PASSWORD:-postgres}@postgres:5432/testset_gen
       SECRET_KEY: ${SECRET_KEY:-change-me-in-production}
-      LLM_PROVIDER: ${LLM_PROVIDER:-mock}          # mock | openai | anthropic | ollama
-      LLM_MODEL: ${LLM_MODEL:-}
-      LLM_API_KEY: ${LLM_API_KEY:-}
-      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-}        # set when LLM_PROVIDER=ollama
+      # mock | openai | openrouter | anthropic | ollama — all real routes
+      # (openrouter base: https://openrouter.ai/api/v1, free-model default
+      # google/gemma-4-26b-a4b-it:free). An empty LLM_API_KEY is fine: with no
+      # key anywhere (server or per-job BYOK) generation auto-degrades to
+      # deterministic drafts — never a 401.
+      LLM_PROVIDER: ${LLM_PROVIDER:-mock}
+      LLM_MODEL: "${LLM_MODEL:-}"
+      LLM_API_KEY: "${LLM_API_KEY:-}"
+      # Offline profile (LLM_PROVIDER=ollama): the gateway derives its base URL
+      # as <OLLAMA_BASE_URL>/v1 — Ollama's OpenAI-compatible endpoint — so the
+      # deployment makes zero external calls (design 08 §8.1). Defaults to the
+      # bundled sidecar below; ignored for every other provider.
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://ollama:11434}
+      # Explicit base-URL override; when set it wins over the per-provider
+      # default (https://api.openai.com/v1 / the derived Ollama URL).
+      LLM_BASE_URL: "${LLM_BASE_URL:-}"
+      # Reserved for uploads/exports per design 08 §8.6 — not read by code yet
+      # (wiring is a documented deferral); the volume below still backs /data.
       DATA_DIR: /data
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173,http://localhost:8096}
+      # Demo seeding (backend contract): "1"/"true" opts a fresh boot into the
+      # fabricated demo project. Default OFF — a real/self-host instance boots
+      # with zero projects; your first visit creates yours. This is the ONLY
+      # way demo data enters a compose stack; the frontend demo is separate
+      # (VITE_DEMO below).
+      SEED_DEMO: "${SEED_DEMO:-}"
     volumes:
-      - data:/data                                  # uploads, corpora, exports
+      - data:/data                                  # uploads/exports (see DATA_DIR note above)
     ports:
-      - "${API_PORT:-8095}:8000"
+      # Loopback-only by default (BIND_IP in .env): the tunnel is the public
+      # path; direct :8095 stays a localhost-only convenience.
+      - "${BIND_IP:-127.0.0.1}:${API_PORT:-8095}:8000"
     depends_on:
       postgres:
         condition: service_healthy
@@ -40,17 +71,34 @@ services:
       context: ./frontend
       dockerfile: Dockerfile
       args:
-        # Baked into the SPA at build time. Leave empty for demo mode
-        # (mock data when the API is unreachable — used on the Pages demo).
-        VITE_API_URL: ${VITE_API_URL:-}
+        # --- THE self-host path (the default; no .env changes needed) ---
+        # VITE_API_URL empty → the SPA calls same-origin /api (frontend/src/
+        # api.ts falls back to "/api"), and the web image's nginx proxies
+        # /api/ → http://api:8000 (frontend/nginx.conf). One origin, no CORS
+        # setup, browser never talks to :8095. This is how the compose stack
+        # runs as the REAL website.
+        VITE_API_URL: "${VITE_API_URL:-}"
+        # VITE_DEMO=1 bakes a demo-BY-DECLARATION SPA: pure mock data, no API
+        # probe, no backend fallback ambiguity. Default empty = REAL mode:
+        # same-origin /api as above, and if the api is down you get a hard
+        # "backend unavailable" screen — never a silent mock fallback.
+        # (The Cloudflare Pages demo sets VITE_DEMO=1 in deploy-pages.yml,
+        # NOT here — leave it empty in your .env.)
+        VITE_DEMO: "${VITE_DEMO:-}"
     environment:
-      API_PROXY_TARGET: http://api:8000             # reverse-proxy target if the web image proxies /api
+      # Declarative twin of the target nginx.conf already hardcodes
+      # (http://api:8000); kept so the proxy target is visible/composable.
+      API_PROXY_TARGET: http://api:8000
     ports:
-      - "${WEB_PORT:-8096}:80"
+      # Loopback-only by default (BIND_IP in .env): the Cloudflare Tunnel
+      # targets http://localhost:8096 — the only public path.
+      - "${BIND_IP:-127.0.0.1}:${WEB_PORT:-8096}:80"
     depends_on:
       - api
     restart: unless-stopped
 
+  # postgres never had host ports (correct): it is reachable only on the
+  # compose network, so there is nothing to bind-harden here.
   postgres:
     image: pgvector/pgvector:pg16
     environment:
@@ -73,7 +121,10 @@ services:
     volumes:
       - ollama:/root/.ollama
     ports:
-      - "11434:11434"
+      # Loopback-only like api/web (host port is a convenience for `curl
+      # localhost:11434`; the api container talks to it over the compose
+      # network regardless of this mapping).
+      - "${BIND_IP:-127.0.0.1}:11434:11434"
     restart: unless-stopped
 
 volumes:

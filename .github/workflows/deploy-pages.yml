@@ -35,11 +35,15 @@ jobs:
         working-directory: frontend
       - run: npm run build
         working-directory: frontend
-        # Demo mode: no API base URL baked in, the SPA falls back to mock
-        # data when the API is unreachable. To point the Pages demo at a
-        # live backend, set VITE_API_URL here instead.
+        # Demo BY DECLARATION: VITE_DEMO=1 bakes a pure-mock SPA — no API
+        # probe, no backend fallback ambiguity. The public Pages site is the
+        # demo; the real site is the self-host compose stack (which leaves
+        # VITE_DEMO empty and serves same-origin /api). To point a Pages
+        # deployment at a live backend instead, drop VITE_DEMO and set
+        # VITE_API_URL here.
         env:
           VITE_API_URL: ""
+          VITE_DEMO: "1"
       - name: Deploy to Cloudflare Pages
         uses: cloudflare/wrangler-action@v3
         with:

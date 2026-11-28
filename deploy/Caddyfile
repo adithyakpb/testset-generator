@@ -1,0 +1,6 @@
+# TLS terminates here (Let's Encrypt, automatic). One origin serves everything:
+# /api is handled by the web image's nginx (proxied to api:8000).
+
+{$SITE_HOST} {
+	reverse_proxy web:80
+}

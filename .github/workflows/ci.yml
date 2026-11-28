@@ -40,4 +40,31 @@ jobs:
       - run: npm run lint --if-present
       - run: npm run build
         env:
-          VITE_API_URL: ""   # build in demo mode
+          VITE_API_URL: ""   # same-origin /api build (real mode; VITE_DEMO unset)
+
+  # Smoke: the shipped api image must actually boot against Postgres.
+  # Catches image-level breakage the pytest job can't see (e.g. build-audit
+  # P1-3: missing alembic assets crashed init_db() on every Postgres deploy).
+  # Cheap by design: only the api + postgres services come up (no web build,
+  # no ollama — it is profile-gated).
+  smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build api image
+        run: docker compose build api
+      - name: Start api + postgres
+        run: docker compose up --detach api postgres   # waits for postgres healthcheck
+      - name: Wait for GET /health (migrations run at startup)
+        run: |
+          for i in $(seq 1 30); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8095/health || true)
+            if [ "$code" = "200" ]; then echo "api healthy"; exit 0; fi
+            sleep 2
+          done
+          echo "::error::api /health did not return 200 within ~60s"
+          docker compose logs api
+          exit 1
+      - name: Tear down
+        if: always()
+        run: docker compose down --volumes --remove-orphans
