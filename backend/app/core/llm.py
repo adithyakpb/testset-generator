@@ -9,6 +9,16 @@ job's api_key_enc in memory and the gateway prefers them over the env key/model.
 The key reaches only the provider call: it is never stored plaintext, never
 written to llm_calls, never logged.
 
+Free-model fallback (§8.2 resilience): OpenRouter's free tier saturates
+unpredictably — a model can 429 for minutes — so when the openrouter /
+openai-compat path exhausts its retries on 429 for a FREE primary model,
+complete() fails over to up to 2 alternative free models from OpenRouter's
+public catalog (10-minute in-process cache; recently successful models stay
+sticky and are tried first). Paid models never fall back in either direction —
+a paid primary is served or fails as-is, and candidates are free-only — so the
+operator's credit is never spent by a fallback. mock/anthropic/ollama never
+fall back.
+
 §8.2 token/cost logging: every complete() appends one `llm_calls` row —
 stage (derived from the system prompt), model, prompt_hash, token usage,
 latency. Jobs bind their identity via set_job_context; logging is best-effort
@@ -31,6 +41,10 @@ log = logging.getLogger("llm")
 PROVIDER = os.environ.get("LLM_PROVIDER", "mock")
 # Per-provider gateway default models: openrouter ships a live free model so a
 # zero-config deployment still drafts with an LLM (env LLM_MODEL overrides).
+# Free default + free-model fallback: when the default saturates (persistent
+# 429s), the gateway fails over to other free models instead of failing the
+# call — the default no longer has to be whichever model happens to be healthy
+# on a given day.
 _DEFAULT_MODELS = {"openrouter": "baidu/ernie-5.5-flash-preview:free"}
 
 
@@ -347,25 +361,85 @@ def _retry_delay(e: Exception, attempt: int) -> float | None:
     return base * (0.8 + 0.4 * random.random())  # jitter (§8.2)
 
 
-def complete(system: str, user: str) -> str:
-    """Gateway entry (§8.2): retries per _retry_delay (mock never fails); logs
-    one llm_calls row per call — zero tokens when all attempts fail, so provider
-    outages stay visible.
+# ---- free-model fallback (§8.2 resilience) ---------------------------------
+# OpenRouter's free tier saturates unpredictably (a model can 429 for minutes).
+# When the primary FREE model exhausts its retries on 429, the gateway fails
+# over to alternative free models instead of failing the logical call. Guards:
+# openrouter/openai-compat paths only (never mock/anthropic/ollama), free
+# primaries only (a paid primary never falls back — the operator's credit is
+# protected), and candidates are free-only by construction (drawn from the
+# free catalog below). BYOK jobs participate: the fallback rides the same
+# per-call key/headers as the primary (same OpenRouter account class).
 
-    BYOK precedence: ContextVar creds' api_key > env LLM_API_KEY; creds' model
-    > env LLM_MODEL (_temp_state) > gateway default. The key itself never
-    reaches _log_call or the logs — only the model does."""
-    ctx = _job_ctx.get() or {}
-    creds = ctx.get("llm_creds") or {}
-    api_key = creds.get("api_key") or API_KEY
-    model = creds.get("model") or _temp_state["model"]
-    provider = get_provider()
-    extra = _accepted_kwargs(provider.complete, {
-        "api_key": api_key, "model": model, "headers": _call_headers(api_key)})
+_FALLBACK_PROVIDERS = {"openrouter", "openai"}
+_FREE_LIST_TTL = 600.0  # seconds the fetched free-model catalog stays fresh
+_MODELS_URL = "https://openrouter.ai/api/v1/models"
+# In-process catalog cache {fetched_at: monotonic, models: [id, ...]} and the
+# sticky-success map {model: last_ok_monotonic} — a model that recently served
+# sorts first in future fallback selections, for the process lifetime.
+_free_models_cache: dict | None = None
+_sticky_ok: dict[str, float] = {}
+
+
+def _free_model_list() -> list[str]:
+    """OpenRouter's free catalog (public GET, no key): models whose
+    pricing.prompt and pricing.completion are both exactly "0", sorted by
+    context_length desc. Cached in-process for _FREE_LIST_TTL; a failed fetch
+    keeps serving a stale cache (or an empty list when nothing is cached —
+    fallback then simply doesn't trigger) and never raises into the retry
+    path."""
+    global _free_models_cache
+    now = time.monotonic()
+    if _free_models_cache is not None and now - _free_models_cache["fetched_at"] < _FREE_LIST_TTL:
+        return _free_models_cache["models"]
+    try:
+        import httpx
+        resp = httpx.get(_MODELS_URL, timeout=10)
+        resp.raise_for_status()
+        free = sorted(((m.get("context_length") or 0, m["id"])
+                       for m in resp.json().get("data", [])
+                       if str((m.get("pricing") or {}).get("prompt")) == "0"
+                       and str((m.get("pricing") or {}).get("completion")) == "0"),
+                      key=lambda t: t[0], reverse=True)
+        _free_models_cache = {"fetched_at": now, "models": [mid for _, mid in free]}
+    except Exception:  # noqa: BLE001 — the catalog is an optimization, not a dependency
+        log.warning("free-model catalog fetch failed; fallback may be unavailable",
+                    exc_info=True)
+        if _free_models_cache is None:
+            return []
+    return _free_models_cache["models"]
+
+
+def _fallback_candidates(primary: str, tried: set[str]) -> list[str]:
+    """At most 2 fallback models for this logical call: free-catalog entries,
+    minus the failed primary and anything already tried in this call, sticky
+    models (recent successes) first, then the catalog's context_length-desc
+    order. Never returns a paid model — the pool is free-only by construction
+    (protect the operator's credit)."""
+    pool = [m for m in _free_model_list() if m not in tried]
+    pool.sort(key=lambda m: -_sticky_ok.get(m, 0.0))  # sticky first; stable sort keeps context order
+    return pool[:2]
+
+
+class _ModelExhausted(Exception):
+    """Internal: one model consumed its full §8.2 retry budget (its llm_calls
+    row — real or zero-token — is already written); carries the final provider
+    error. Never escapes complete()."""
+
+    def __init__(self, err: Exception):
+        super().__init__(str(err))
+        self.err = err
+
+
+def _run_model(provider, extra: dict, system: str, user: str, model: str) -> str:
+    """One model's complete §8.2 retry loop (the same policy complete() always
+    had): up to 5 attempts spaced per _retry_delay (Retry-After honored on
+    429), one llm_calls row per logical call — real tokens on success, a
+    zero-token row when every attempt failed. Success marks the model sticky.
+    Raises _ModelExhausted carrying the final error."""
     last_err: Exception | None = None
     attempt = 0
     delay: float | None = 0.0
-    t0 = time.perf_counter()
     while delay is not None:
         t0 = time.perf_counter()
         try:
@@ -374,6 +448,7 @@ def complete(system: str, user: str) -> str:
             _log_call(system=system, user=user, model=model, prompt_tokens=prompt_tokens,
                       completion_tokens=completion_tokens,
                       latency_ms=int((time.perf_counter() - t0) * 1000))
+            _sticky_ok[model] = time.monotonic()  # recently-serving models rank first
             return text
         except Exception as e:  # noqa: BLE001
             last_err = e
@@ -383,4 +458,57 @@ def complete(system: str, user: str) -> str:
                 time.sleep(delay)
     _log_call(system=system, user=user, model=model, prompt_tokens=0, completion_tokens=0,
               latency_ms=int((time.perf_counter() - t0) * 1000))
-    raise RuntimeError(f"llm gateway failed: {last_err}")
+    raise _ModelExhausted(last_err)
+
+
+def complete(system: str, user: str) -> str:
+    """Gateway entry (§8.2): retries per _retry_delay (mock never fails); logs
+    one llm_calls row per attempted model — real tokens when it served, zero
+    tokens when all of a model's attempts failed — so the audit shows what
+    actually served.
+
+    BYOK precedence: ContextVar creds' api_key > env LLM_API_KEY; creds' model
+    > env LLM_MODEL (_temp_state) > gateway default. The key itself never
+    reaches _log_call or the logs — only the model does.
+
+    Free-model fallback: when the openrouter/openai-compat path exhausts its
+    retries on 429 for a FREE primary model (":free" id or in OpenRouter's
+    free catalog), the same retry policy runs against up to 2 alternative free
+    models (sticky successes first), each logging its own llm_calls row. Paid
+    primaries never fall back; candidates are free-only; mock/anthropic/
+    ollama never fall back.
+    Reproducibility caveat (§8.2 prompt_content_hash): with fallback active,
+    which model serves — and therefore the exact output — depends on live
+    model availability; llm_calls.model records what actually served.
+    """
+    ctx = _job_ctx.get() or {}
+    creds = ctx.get("llm_creds") or {}
+    api_key = creds.get("api_key") or API_KEY
+    model = creds.get("model") or _temp_state["model"]
+    provider = get_provider()
+    extra = _accepted_kwargs(provider.complete, {
+        "api_key": api_key, "model": model, "headers": _call_headers(api_key)})
+    try:
+        return _run_model(provider, extra, system, user, model)
+    except _ModelExhausted as failed:
+        err = failed.err
+        # Fallback gates, in order: provider path, saturation (429), free model.
+        if _temp_state["provider"] not in _FALLBACK_PROVIDERS:
+            raise RuntimeError(f"llm gateway failed: {err}") from err
+        if getattr(getattr(err, "response", None), "status_code", None) != 429:
+            raise RuntimeError(f"llm gateway failed: {err}") from err
+        if not (model.endswith(":free") or model in _free_model_list()):
+            raise RuntimeError(f"llm gateway failed: {err}") from err  # paid primary: no fallback
+        candidates = _fallback_candidates(model, tried={model})
+        if not candidates:
+            raise RuntimeError(f"llm gateway failed: {err}") from err
+        log.warning("model %s exhausted retries on 429; falling back to free models %s",
+                    model, candidates)
+        last_err: Exception = err
+        for fallback_model in candidates:
+            fb_extra = {**extra, **({"model": fallback_model} if "model" in extra else {})}
+            try:
+                return _run_model(provider, fb_extra, system, user, fallback_model)
+            except _ModelExhausted as fb_failed:
+                last_err = fb_failed.err
+        raise RuntimeError(f"llm gateway failed: {last_err}") from last_err

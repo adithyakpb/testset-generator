@@ -119,14 +119,14 @@ def test_openrouter_provider_mapping_and_attribution_headers(monkeypatch):
     # openrouter's v1 root, with the operator's free default model
     assert isinstance(llm.get_provider(), OpenAICompatProvider)
     assert llm._base_url("openrouter") == "https://openrouter.ai/api/v1"
-    assert llm.default_model("openrouter") == "google/gemma-4-26b-a4b-it:free"
+    assert llm.default_model("openrouter") == "baidu/ernie-5.5-flash-preview:free"
 
     assert llm.complete("sys", "user") == "ok"
     assert captured["url"] == "https://openrouter.ai/api/v1/chat/completions"
     headers = captured["headers"]
     assert headers["HTTP-Referer"] == "https://testsets-generator.adithyakpb.com"
     assert headers["X-Title"] == "Testset Generator"
-    assert captured["json"]["model"] == "google/gemma-4-26b-a4b-it:free"
+    assert captured["json"]["model"] == "baidu/ernie-5.5-flash-preview:free"
 
     # the generic `openai` alias keeps its compat contract: same client class,
     # no attribution headers, env/model state untouched
