@@ -11,9 +11,14 @@ export type StepState = "done" | "active" | "todo";
 
 export interface PipelineStep {
   key: string;
+  /** Original stage number (1–7) in the conceptual pipeline. */
   n: number;
   label: string;
   to: string;
+  /** True only when the stage has a page of its own to link to. Stages that
+   *  live inside another page (masking / vocabulary ride along on "Your data")
+   *  are not shown as standalone, navigable pipeline steps. */
+  hasPage: boolean;
   state: StepState;
   detail: string;
 }
@@ -58,6 +63,7 @@ export function usePipelineStatus(): PipelineStatus {
       n: 1,
       label: "Upload data",
       to: "data",
+      hasPage: true,
       state: seedCount > 0 ? "done" : "active",
       detail: seedCount > 0 ? `${seedCount} source${seedCount === 1 ? "" : "s"}` : "add a CSV / JSONL / text file",
     },
@@ -66,6 +72,9 @@ export function usePipelineStatus(): PipelineStatus {
       n: 2,
       label: "Mask personal data",
       to: "data",
+      // Lives inside the Your data page (stage 2) — no page of its own yet, so
+      // it is not a standalone pipeline step.
+      hasPage: false,
       state: seedCount === 0 ? "todo" : allAnonymized ? "done" : "active",
       detail:
         seedCount === 0
@@ -79,6 +88,8 @@ export function usePipelineStatus(): PipelineStatus {
       n: 3,
       label: "Vocabulary & intents",
       to: "data",
+      // Lives inside the Your data page (stage 3) — no page of its own yet.
+      hasPage: false,
       state: lexiconCount > 0 || intentCount > 0 ? "done" : seedCount === 0 ? "todo" : "active",
       detail:
         lexiconCount > 0 || intentCount > 0
@@ -92,6 +103,7 @@ export function usePipelineStatus(): PipelineStatus {
       n: 4,
       label: "Good responses",
       to: "spec",
+      hasPage: true,
       state: specVersion !== undefined ? "done" : "active",
       detail: specVersion !== undefined ? `v${specVersion} saved` : "describe how responses should look",
     },
@@ -100,6 +112,7 @@ export function usePipelineStatus(): PipelineStatus {
       n: 5,
       label: "Generate",
       to: "cases/generate",
+      hasPage: true,
       state: caseCount > 0 ? "done" : "active",
       detail: caseCount > 0 ? `${caseCount} cases generated` : "run the wizard",
     },
@@ -108,6 +121,7 @@ export function usePipelineStatus(): PipelineStatus {
       n: 6,
       label: "Review",
       to: "cases/review",
+      hasPage: true,
       state: approved > 0 ? "done" : caseCount > 0 ? "active" : "todo",
       detail: caseCount > 0 ? `${approved} approved · ${pending} pending` : "no cases yet",
     },
@@ -116,6 +130,7 @@ export function usePipelineStatus(): PipelineStatus {
       n: 7,
       label: "Export",
       to: "export",
+      hasPage: true,
       state: testsetCount > 0 ? "done" : "todo",
       detail: testsetCount > 0 ? `${testsetCount} bundle${testsetCount === 1 ? "" : "s"} ready` : "download your cases",
     },
@@ -180,13 +195,16 @@ export function useGenerateReadiness(): {
 }
 
 /** Compact always-visible pipeline stepper rendered under the topbar.
- *  Answers "where am I / what's done / what's next" on every page. */
+ *  Answers "where am I / what's done / what's next" on every page. Only steps
+ *  that have a page of their own are rendered — the mask / vocabulary stages
+ *  live inside the Your data page, so they are not standalone links here. */
 export function PipelineStrip() {
   const { pid = "" } = useParams();
   const { steps } = usePipelineStatus();
+  const visible = steps.filter((s) => s.hasPage);
   return (
     <nav className="pipeline-strip" aria-label="Pipeline progress">
-      {steps.map((s, i) => (
+      {visible.map((s, i) => (
         <span key={s.key} style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
           {i > 0 && (
             <span className="strip-sep" aria-hidden>
@@ -194,7 +212,7 @@ export function PipelineStrip() {
             </span>
           )}
           <Link to={`/p/${pid}/${s.to}`} className={`strip-step ${s.state}`} title={s.detail}>
-            <span className="n">{s.state === "done" ? "✓" : s.n}</span>
+            <span className="n">{s.state === "done" ? "✓" : i + 1}</span>
             {s.label}
           </Link>
         </span>

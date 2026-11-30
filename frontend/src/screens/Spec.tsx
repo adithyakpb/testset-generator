@@ -61,6 +61,23 @@ function diffSpec(a: Draft, b: Draft): { field: string; kind: "add" | "del"; tex
   return out;
 }
 
+/** Fresh spec used when the project has none yet (real mode, first run) — the
+ *  editor starts from sane defaults instead of hanging on "Loading spec…". */
+function defaultSpec(): Draft {
+  return {
+    schema_version: 1,
+    spec_id: "default",
+    version: 1,
+    tone: { preset: "friendly-professional", description: "", banned_styles: [] },
+    structure: { flow: ["acknowledge", "answer", "next_step"], max_sentences: 5 },
+    must_include: [],
+    must_not_include: { topics: [], phrases: [] },
+    format: { output: "plain", max_length_chars: 800 },
+    refusal_policy: { behavior: "redirect-to-human", trigger_hints: [], message: "" },
+    examples: [],
+  };
+}
+
 function ListBuilder({ items, onChange, placeholder }: { items: string[]; onChange: (v: string[]) => void; placeholder: string }) {
   return (
     <div className="list-builder">
@@ -102,19 +119,25 @@ export default function Spec() {
   const [examplesOpen, setExamplesOpen] = useState<boolean | null>(null);
 
   useEffect(() => {
-    if (!specQ.data || draft) return;
+    // Wait out the initial fetch; once it settles (success OR error — a fresh
+    // project legitimately has no spec yet) start a draft: the server copy when
+    // one exists, otherwise a fresh default. Without this a missing spec left
+    // `draft` null forever and the screen hung on "Loading spec…".
+    if (draft || specQ.isLoading) return;
     let stored: Draft | null = null;
-    try {
-      const raw = localStorage.getItem(draftKey);
-      if (raw) {
-        const parsed = JSON.parse(raw) as Draft;
-        if (parsed && parsed.schema_version === 1 && parsed.version >= specQ.data.version) stored = parsed;
+    if (specQ.data) {
+      try {
+        const raw = localStorage.getItem(draftKey);
+        if (raw) {
+          const parsed = JSON.parse(raw) as Draft;
+          if (parsed && parsed.schema_version === 1 && parsed.version >= specQ.data.version) stored = parsed;
+        }
+      } catch {
+        /* corrupted draft — fall back to the server copy */
       }
-    } catch {
-      /* corrupted draft — fall back to the server copy */
     }
-    setDraft(structuredClone(stored ?? specQ.data));
-  }, [specQ.data, draft, draftKey]);
+    setDraft(structuredClone(stored ?? specQ.data ?? defaultSpec()));
+  }, [specQ.data, specQ.isLoading, draft, draftKey]);
 
   // Persist every draft change; skip the one write that follows a successful
   // save (the server copy is now the truth and the stored draft is cleared).
@@ -144,6 +167,10 @@ export default function Spec() {
   const lintRes = lint(d);
   const diff = specQ.data ? diffSpec(specQ.data, d) : [];
   const examplesExpanded = examplesOpen ?? d.examples.length > 0;
+  // A brand-new project has no prior spec to diff against — the draft IS the
+  // first version, so saving only requires lint to pass.
+  const canSave = lintRes.errors.length === 0 && (specQ.data === undefined || diff.length > 0);
+  const nextVersion = specQ.data ? d.version + 1 : 1;
 
   const toggleFlow = (key: string) => {
     const flow = d.structure.flow.includes(key) ? d.structure.flow.filter((f) => f !== key) : [...d.structure.flow, key];
@@ -161,9 +188,9 @@ export default function Spec() {
           </p>
         </div>
         <div className="row-flex">
-          <Badge tone="info">v{d.version}</Badge>
-          <Button variant="primary" disabled={lintRes.errors.length > 0 || diff.length === 0} onClick={() => setShowDiff(true)}>
-            Save as v{d.version + 1}
+          <Badge tone="info">{specQ.data ? `v${d.version}` : "draft"}</Badge>
+          <Button variant="primary" disabled={!canSave} onClick={() => setShowDiff(true)}>
+            Save as v{nextVersion}
           </Button>
         </div>
       </div>
@@ -382,8 +409,8 @@ export default function Spec() {
       {showDiff && (
         <div className="modal-overlay" onClick={() => setShowDiff(false)}>
           <div className="modal" onClick={(e) => e.stopPropagation()}>
-            <h2 style={{ marginTop: 0 }}>Diff v{d.version} → v{d.version + 1}</h2>
-            {diff.length === 0 && <p>No changes.</p>}
+            <h2 style={{ marginTop: 0 }}>{specQ.data ? `Diff v${d.version} → v${nextVersion}` : `New spec — save as v${nextVersion}`}</h2>
+            {diff.length === 0 && <p>{specQ.data ? "No changes." : "This will create the project's first response spec."}</p>}
             {diff.map((x, i) => (
               <span key={i} className={x.kind === "add" ? "diff-add" : "diff-del"}>
                 {x.kind === "add" ? "+" : "−"} [{x.field}] {x.text}
@@ -392,7 +419,7 @@ export default function Spec() {
             <div className="row-flex" style={{ justifyContent: "flex-end", marginTop: 16 }}>
               <Button onClick={() => setShowDiff(false)}>Cancel</Button>
               <Button variant="primary" onClick={() => save.mutate(d)}>
-                {save.isPending ? "Saving…" : `Create v${d.version + 1}`}
+                {save.isPending ? "Saving…" : `Save v${nextVersion}`}
               </Button>
             </div>
           </div>

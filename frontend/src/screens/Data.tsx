@@ -14,6 +14,25 @@ const KIND_TONE: Record<Seed["pii_status"], "ok" | "warn" | "bad"> = {
 /** Tooltip copy for the PII status badge — plain-language, for first-time users. */
 const PII_HINT = "PII = personally identifiable information: names, phones, emails, addresses…";
 
+/** Built-in sample conversations for the "Load sample data" button — fabricated
+ *  Hinglish e-commerce support lines (no real PII), uploaded through the exact
+ *  same addSeed path as a picked file so the whole pipeline works unchanged. */
+const SAMPLE_FILE_NAME = "sample-support-conversations.jsonl";
+const SAMPLE_TEXTS = [
+  "my order 12345 has not arrived yet, it has been 10 days. please help",
+  "kya main 40 din baad return kar sakta hoon? order was a kurta",
+  "Hi, I received a wrong item in order 98765. I ordered shoes but got sandals",
+  "refund kab tak aayega? I returned the phone cover last week",
+  "the delivery guy did not call me, package showing out for delivery since 3 days",
+  "I want to cancel order 55555 and get a refund to my card",
+  "payment deduct ho gaya but order confirm nahi hua, bahut dikkat ho rahi hai",
+  "do you have this t-shirt in XL size? want to exchange",
+  "courier ne bola parcel street pe rakh diya but mujhe kuch nahi mila",
+  "product quality is very bad, fabric tore after one wash, want refund",
+  "app se coupon apply nahi ho raha hai, discount code INVALID dikha raha hai",
+  "mera refund 15 din se pending hai, bank me credit nahi hua abhi tak",
+];
+
 export default function Data() {
   const qc = useQueryClient();
   const { pid } = useParams();
@@ -72,6 +91,21 @@ export default function Data() {
     mutationFn: (f: File) => api.addSeed(f),
     onSuccess: (s) => {
       setMsg(`Uploaded ${s.name} (${s.count} rows) — run anonymization below to mask PII before analyzing or generating.`);
+      qc.invalidateQueries({ queryKey: ["seeds"] });
+      qc.invalidateQueries({ queryKey: ["rejects"] });
+    },
+  });
+
+  // "Load sample data": no file handy — upload a small built-in set of example
+  // support conversations through the same addSeed path a picked file uses.
+  const loadSample = useMutation({
+    mutationFn: async () => {
+      const content = SAMPLE_TEXTS.map((t) => JSON.stringify({ text: t })).join("\n");
+      const file = new File([content], SAMPLE_FILE_NAME, { type: "application/jsonl" });
+      return api.addSeed(file);
+    },
+    onSuccess: (s) => {
+      setMsg(`Loaded sample data (${s.count} rows) — run anonymization below to mask PII before analyzing or generating.`);
       qc.invalidateQueries({ queryKey: ["seeds"] });
       qc.invalidateQueries({ queryKey: ["rejects"] });
     },
@@ -191,6 +225,19 @@ export default function Data() {
               e.target.value = "";
             }}
           />
+          <div className="row-flex" style={{ marginTop: 12 }}>
+            <Button variant="ghost" disabled={loadSample.isPending} onClick={() => loadSample.mutate()}>
+              {loadSample.isPending ? "Loading sample…" : "Load sample data"}
+            </Button>
+            <span style={{ color: "var(--muted)", fontSize: "0.82rem" }}>
+              No file handy? Load a few example support conversations to try the pipeline.
+            </span>
+          </div>
+          {loadSample.isError && (
+            <p style={{ color: "var(--bad)" }}>
+              {loadSample.error instanceof Error ? loadSample.error.message : String(loadSample.error)}
+            </p>
+          )}
           {msg && <p style={{ color: "var(--ok)" }}>{msg}</p>}
           {add.isError && <p style={{ color: "var(--bad)" }}>{add.error instanceof Error ? add.error.message : String(add.error)}</p>}
 

@@ -82,7 +82,9 @@ export default function Home() {
       <div className="grid-2">
         <Card title="Pipeline">
           <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-            {steps.map((s) => (
+            {/* Only stages with a page of their own are listed — masking and
+                vocabulary live inside the Your data page, not as steps here. */}
+            {steps.filter((s) => s.hasPage).map((s, i) => (
               <Link
                 key={s.key}
                 to={`${base}/${s.to}`}
@@ -95,7 +97,7 @@ export default function Home() {
                   className="stage-num"
                   style={{ width: 20, height: 20, fontSize: "0.68rem" }}
                 >
-                  {s.state === "done" ? "✓" : s.n}
+                  {s.state === "done" ? "✓" : i + 1}
                 </span>
                 <span style={{ fontWeight: 600, minWidth: 150 }}>{s.label}</span>
                 <span style={{ color: "var(--muted)", fontSize: "0.84rem" }}>{s.detail}</span>
