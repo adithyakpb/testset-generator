@@ -24,6 +24,7 @@ from .core.ingest import parse_upload
 from .core.spec_compiler import validate_spec
 from .db import (IntentCluster, Job, LexiconTerm, Project, RegisterProfile, ResponseSpec,
                  SeedRecord, TestCase, Testset, UploadReject, get_db, id as new_id)
+from .internal_jobs import maybe_enqueue
 from .jobs import StageOrderError, require_anonymized, resolve_effective
 from .settings_schema import deep_merge, migrate_legacy, resolve
 
@@ -144,6 +145,7 @@ def create_demo_project(body: DemoProjectIn | None = None, db: Session = Depends
                                  f"— delete old demo projects first")
     project = build_demo_project(db, (body or DemoProjectIn()).name)
     job = _job(db, "anonymize", project.id, {}, None)
+    maybe_enqueue(job.id)
     return {"id": project.id, "name": project.name,
             "jobs": {"anonymize": job.id, "analyze": None},
             "next": {"analyze_after": "anonymize"}}
@@ -211,6 +213,7 @@ def _409_unless_anonymized(db: Session, pid: str, stage: str) -> None:
 @router.post("/projects/{pid}/seeds/anonymize")
 def anonymize_seeds(pid: str, db: Session = Depends(get_db)):
     job = _job(db, "anonymize", pid, {}, None)
+    maybe_enqueue(job.id)
     return {"id": job.id, "status": job.status}
 
 
@@ -225,6 +228,7 @@ def get_lexicon(pid: str, db: Session = Depends(get_db)):
 def extract_lexicon(pid: str, db: Session = Depends(get_db)):
     _409_unless_anonymized(db, pid, "analyze")
     job = _job(db, "analyze", pid, {}, None)
+    maybe_enqueue(job.id)
     return {"id": job.id, "status": job.status}
 
 
@@ -351,6 +355,7 @@ def create_generation_job(pid: str, body: GenJobIn, db: Session = Depends(get_db
     # §8.1 structural ordering: generation requires the anonymize stage
     _409_unless_anonymized(db, pid, "generate")
     job = _job(db, "generate", pid, cfg, body.seed)
+    maybe_enqueue(job.id)
     return {"id": job.id, "status": job.status}
 
 

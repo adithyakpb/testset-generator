@@ -1,0 +1,79 @@
+# Builds the backend image and deploys it to Google Cloud Run on push to main.
+#
+# Runs ONLY when the GCP secrets are configured (otherwise it skips silently,
+# like the rest of this repo's optional deploy paths). One-time project setup:
+# see deploy/google/README.md.
+#
+# Required repo secrets:
+#   GCP_SA_KEY      — full JSON key of a service account with
+#                     roles/run.admin, roles/iam.serviceAccountUser,
+#                     roles/artifactregistry.writer, roles/secretmanager.secretAccessor,
+#                     roles/cloudtasks.enqueuer, and (if using Cloud Build SA)
+#                     roles/cloudbuild.builds.editor on the project
+#   GCP_PROJECT     — the GCP project id
+#   GCP_REGION      — e.g. us-central1 (Tier 1 pricing / free-tier baseline)
+#   GCP_RUN_SERVICE — Cloud Run service name, e.g. testset-generator-api
+#   GCP_RUN_SA      — runtime service account email (deploy/google/README.md step 2)
+#
+# Cost note: Cloud Run min-instances=0 (scale to zero), max-instances=1, and
+# the Artifact Registry image is ~sub-0.5GB — everything stays inside the
+# always-free tier. Do NOT add --min-instances.
+
+name: Deploy backend (Google Cloud Run)
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: google-deploy
+  cancel-in-progress: false
+
+env:
+  REGION: ${{ secrets.GCP_REGION || 'us-central1' }}
+  # secrets can't be read in job-level `if:` directly — expose via env context
+  GCP_CONFIGURED: ${{ secrets.GCP_SA_KEY != '' }}
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    # Gate on secrets: skip (success, no-op) when GCP is not configured.
+    if: env.GCP_CONFIGURED == 'true'
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Authenticate to GCP
+        uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+
+      - name: Set up Cloud SDK
+        uses: google-github-actions/setup-gcloud@v2
+
+      - name: Docker auth to Artifact Registry
+        run: gcloud auth configure-docker ${REGION}-docker.pkg.dev --quiet
+
+      - name: Build & push image
+        run: |
+          IMAGE="${REGION}-docker.pkg.dev/${{ secrets.GCP_PROJECT }}/testset-generator/api"
+          docker build -t "$IMAGE:latest" -t "$IMAGE:${{ github.sha }}" ./backend
+          docker push "$IMAGE:latest"
+          docker push "$IMAGE:${{ github.sha }}"
+
+      - name: Deploy to Cloud Run
+        run: |
+          gcloud run deploy "${{ secrets.GCP_RUN_SERVICE }}" \
+            --image "${REGION}-docker.pkg.dev/${{ secrets.GCP_PROJECT }}/testset-generator/api:${{ github.sha }}" \
+            --region "$REGION" \
+            --service-account "${{ secrets.GCP_RUN_SA }}" \
+            --min-instances 0 \
+            --max-instances 1 \
+            --timeout 1800 \
+            --allow-unauthenticated \
+            --set-env-vars "LLM_PROVIDER=openrouter,ENABLE_INTERNAL_JOB_RUNNER=1" \
+            --set-secrets "SECRET_KEY=secret-key:latest,LLM_API_KEY=llm-api-key:latest,DATABASE_URL=database-url:latest" \
+            --quiet

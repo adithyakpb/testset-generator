@@ -25,6 +25,12 @@ app.add_middleware(
     allow_headers=["*"],
 )
 app.include_router(router)
+# GCP deployment path (deploy/google/): the Cloud Tasks push target, mounted
+# only when explicitly enabled — docker-compose self-hosts never see it.
+if os.environ.get("ENABLE_INTERNAL_JOB_RUNNER", "").strip().lower() in ("1", "true", "yes"):
+    from .internal_jobs import router as internal_router
+
+    app.include_router(internal_router)
 
 
 def _demo_seed_enabled() -> bool:

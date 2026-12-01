@@ -9,6 +9,7 @@ to be a token). decrypt() likewise never raises: stored-plain values (rows
 written while cryptography was unavailable), stale-key tokens and corrupt
 tokens are returned as-is, so mixed deployments keep working.
 """
+"""why do we need this again?"""
 import base64
 import hashlib
 import os

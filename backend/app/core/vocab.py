@@ -19,6 +19,8 @@ Two-level CMD semantics (audit R3 — deliberate, documented here):
   output is counted as Hindi even when the word is not (yet) in the core list.
 Both levels classify tokens against THIS module's lists, so they cannot drift.
 """
+
+# NOTE we need similar for multiple languages
 import re
 
 DEVANAGARI_RE = re.compile(r"[\u0900-\u097F]")

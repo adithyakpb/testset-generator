@@ -1,0 +1,53 @@
+# Cloud Build pipeline: build backend/Dockerfile -> Artifact Registry -> deploy
+# to Cloud Run (see deploy/google/README.md for the one-time project setup).
+#
+# Triggered by .github/workflows/deploy-google.yml (which passes substitutions)
+# or manually: gcloud builds submit --config deploy/google/cloudbuild.yaml \
+#   --substitutions=_REGION=us-central1,_SERVICE=testset-generator-api,_SA=testset-generator-run@PROJECT.iam.gserviceaccount.com .
+#
+# All free-tier-safe: min-instances 0 (scales to zero, CPU billed only while a
+# request is active), max-instances 1, timeout 1800s (under the 3600s max and
+# exactly the 30-min Cloud Tasks HTTP dispatch deadline).
+
+substitutions:
+  _REGION: us-central1
+  _SERVICE: testset-generator-api
+  _SA: testset-generator-run # run service account (short name within project)
+  _REPO: testset-generator
+
+steps:
+  - name: gcr.io/cloud-builders/docker
+    args:
+      - build
+      - -t
+      - ${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/api:$SHORT_SHA
+      - -t
+      - ${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/api:latest
+      - ./backend
+  - name: gcr.io/cloud-builders/docker
+    args:
+      - push
+      - ${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/api:$SHORT_SHA
+  - name: gcr.io/cloud-builders/docker
+    args:
+      - push
+      - ${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/api:latest
+  - name: gcr.io/google.com/cloudsdktool/cloud-sdk
+    entrypoint: gcloud
+    args:
+      - run
+      - deploy
+      - ${_SERVICE}
+      - --image=${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/api:$SHORT_SHA
+      - --region=${_REGION}
+      - --service-account=${_SA}@$PROJECT_ID.iam.gserviceaccount.com
+      - --min-instances=0
+      - --max-instances=1
+      - --timeout=1800
+      - --allow-unauthenticated # gated in front by Cloudflare Access (option a)
+      - --set-env-vars=LLM_PROVIDER=openrouter,ENABLE_INTERNAL_JOB_RUNNER=1,CORS_ORIGINS=https://testsets-generator.adithyakpb.com
+      - --set-secrets=SECRET_KEY=secret-key:latest,LLM_API_KEY=llm-api-key:latest,DATABASE_URL=database-url:latest
+
+images:
+  - ${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/api:$SHORT_SHA
+  - ${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/api:latest
