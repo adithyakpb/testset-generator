@@ -1,0 +1,75 @@
+// Cloudflare Workers config for the testset-generator serverless migration.
+// Static SPA + API in one Worker (same origin, no CORS), D1 database,
+// Workflows for job orchestration, Containers for the Python pipeline.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "testset-generator",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-01-15",
+  "compatibility_flags": ["nodejs_compat"],
+
+  // Serve the built SPA; /api/* goes to the Worker first.
+  // Build the frontend first: `npm run build --workspace ../frontend`
+  "assets": {
+    "directory": "../frontend/dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*"]
+  },
+
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "testset-generator",
+      "database_id": "REPLACE_WITH_D1_ID" // wrangler d1 create testset-generator
+    }
+  ],
+
+  "workflows": [
+    {
+      "name": "testset-jobs",
+      "binding": "WORKFLOW",
+      "class_name": "TestsetWorkflow"
+    }
+  ],
+
+  "durable_objects": {
+    "bindings": [
+      { "name": "JOB_PROGRESS", "class_name": "JobProgress" },
+      { "name": "PIPELINE_CONTAINER", "class_name": "PipelineContainer" }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["JobProgress"],
+      "new_classes": ["PipelineContainer"]
+    }
+  ],
+
+  // Cloudflare Containers: runs the existing Python pipeline image.
+  // Built from cloudflare/container/Dockerfile; requires Workers Paid.
+  "containers": [
+    {
+      "class_name": "PipelineContainer",
+      // Build context is fixed to the image dir by wrangler, so the backend
+      // sources are staged into ./container/.stage by container/stage_backend.sh
+      // (run automatically by the predeploy/prebuild scripts in package.json).
+      "image": "./container/Dockerfile",
+      "max_instances": 5,
+      "instance_type": "standard-2"
+    }
+  ],
+
+  "vars": {
+    // Comma-separated allowed model ids for the Generate screen, kept in sync
+    // with backend defaults. BYOK keys are never put here.
+    "LLM_DEFAULT_MODEL": "baidu/ernie-5.5-flash-preview:free",
+    "MAX_UPLOAD_BYTES": "10485760"
+    // Secrets (wrangler secret put): LLM_API_KEY, SECRET_KEY, WORKFLOW_AUTH_TOKEN
+  },
+
+  "observability": { "enabled": true },
+
+  "placement": { "mode": "smart" }
+}
