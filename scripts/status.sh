@@ -5,6 +5,9 @@
 # Usage:
 #   bash scripts/status.sh                                    # local stack + tunnel
 #   bash scripts/status.sh testsets-generator.adithyakpb.com  # + public URL probe
+#   bash scripts/status.sh host https://svc-xyz.run.app       # + Cloud Run (GCP) probe
+#
+# The GCP URL is taken from argv[2] or CLOUD_RUN_SERVICE_URL in .env.
 #
 # Exit 0 when everything critical is up, 1 otherwise. Safe to run before
 # go-live: prints "not installed" instead of erroring for missing pieces.
@@ -126,6 +129,24 @@ if [ -n "$HOST" ]; then
     bad "public: unreachable — tunnel down or DNS not routed"
   else
     bad "public: HTTP $pcode"
+  fi
+fi
+
+# --- cloud run (optional 2nd arg / CLOUD_RUN_SERVICE_URL in .env) ---
+GCP_URL="${2:-$(env_val CLOUD_RUN_SERVICE_URL '')}"
+if [ -n "$GCP_URL" ]; then
+  banner "cloud run  ($GCP_URL/health)"
+  gresp="$(curl -s -m 10 -w $'\n%{http_code}' "$GCP_URL/health" 2>/dev/null || true)"
+  gcode="${gresp##*$'\n'}"
+  gbody="${gresp%$'\n'*}"
+  if [ "$gcode" = "200" ] && printf '%s' "$gbody" | grep -q '"ok"[[:space:]]*:[[:space:]]*true'; then
+    ok "cloud run: 200 {\"ok\":true,\"db\":\"up\"}"
+  elif [ "$gcode" = "403" ]; then
+    warn "cloud run: 403 — Cloudflare Access / IAP is gating it (expected when enabled; /health is public by default on this deploy)"
+  elif [ -z "$gcode" ] || [ "$gcode" = "000" ]; then
+    bad "cloud run: unreachable — service not deployed or URL wrong (deploy/google/README.md)"
+  else
+    bad "cloud run: HTTP $gcode${gbody:+ — $(oneline "$gbody")}"
   fi
 fi
 

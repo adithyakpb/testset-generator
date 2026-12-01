@@ -53,7 +53,12 @@ response spec ──────────┼──► per case: draft query/p
 
 ## 2.4 Packaging & deployment
 
-- `docker compose up` starts: `web`, `api`, `worker`, `postgres`. One shared image for api/worker.
-- Config via environment variables: `DATABASE_URL`, `LLM_PROVIDER`/`LLM_MODEL`/`LLM_API_KEY` (or `OLLAMA_BASE_URL`), `SECRET_KEY`, `DATA_DIR`.
-- Local models: Ollama sidecar profile (`--profile local`) bundles an LLM + spaCy models; offline deployments set `LLM_PROVIDER=ollama` and never make external calls.
+Three deployment shapes share one codebase (as of the 2026-11 serverless migration):
+
+1. **Self-host (docker compose, the default):** `docker compose up` starts `web`, `api`, `postgres`. One image for api+worker; jobs run on the in-process poller (`jobs` table + asyncio claim loop). Optionally behind a Cloudflare Tunnel (`scripts/go-live-cloudflared.sh`).
+2. **Google Cloud Run ($0/month path):** same image on Cloud Run (min-instances 0), jobs triggered by **Cloud Tasks** pushing `POST /internal/jobs/{id}/run` (OIDC-gated, `ENABLE_INTERNAL_JOB_RUNNER=1`); the in-process poller stays as fallback and the atomic `UPDATE … WHERE status='queued'` claim makes double execution impossible. Database: hosted Postgres (Neon/Supabase free tier; pgvector optional — the app degrades to JSON columns). Runbook: `deploy/google/README.md`.
+3. **Cloudflare Workers (port):** Hono API on D1 + Workflows + Containers under `cloudflare/` — an independent port, not a deployment of `backend/` (see `cloudflare/README.md`).
+
+- Config via environment variables: `DATABASE_URL`, `LLM_PROVIDER`/`LLM_MODEL`/`LLM_API_KEY` (or `OLLAMA_BASE_URL`), `SECRET_KEY`, `DATA_DIR`. Cloud Run adds `GOOGLE_CLOUD_PROJECT`, `CLOUD_RUN_SERVICE_URL`, `CLOUD_TASKS_INVOKER_SA`, `ENABLE_INTERNAL_JOB_RUNNER`.
+- Local models: Ollama sidecar profile (`--profile local`) bundles an LLM + spaCy models; offline deployments set `LLM_PROVIDER=ollama` and never make external calls. (Self-host only — not applicable to Cloud Run.)
 - Upgrades: schema migrations via Alembic on api startup; exports/versioning keep old testsets intact.
