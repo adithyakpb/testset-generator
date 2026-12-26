@@ -17,6 +17,11 @@ _ALEMBIC_INI = _BACKEND_DIR / "alembic.ini"
 _ALEMBIC_DIR = _BACKEND_DIR / "alembic"
 
 connect_args = {"check_same_thread": False} if DATABASE_URL.startswith("sqlite") else {}
+if DATABASE_URL.startswith("sqlite"):
+    # busy timeout (seconds): concurrent writer/reader threads (request threads +
+    # the job-poller thread committing per case) WAIT for the write lock instead
+    # of failing fast with "database is locked".
+    connect_args["timeout"] = 30
 engine = create_engine(DATABASE_URL, connect_args=connect_args)
 
 if DATABASE_URL.startswith("sqlite"):

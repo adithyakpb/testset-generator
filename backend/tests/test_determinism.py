@@ -7,9 +7,14 @@ All app imports are function-level: importing app.db binds the DATABASE_URL
 env var at import time, and this file must not race the other test files'
 temp-DB setup (test_settings.py pattern). Unlike the older test files, every
 test closes its TestClient: a never-exited TestClient leaks its background
-job-poller thread, and several live pollers on one jobs table can claim the
-same queued job twice (the runner's queued→running claim is not atomic), which
-shows up as duplicated test cases — see the two xfails below.
+job-poller thread.
+
+History: two real bugs used to be pinned here as conditional xfails — job
+double-execution under racing pollers, and user_turns review edits vanishing on
+reload. Both are fixed in the app (execute_job claims queued→running with a
+single conditional UPDATE; review_case flag_modifies the JSON turns column),
+so the guards below are now HARD asserts: a regression fails the suite instead
+of xfailing silently.
 """
 import io
 import json
@@ -96,9 +101,6 @@ def _generate(c, pid, **cfg):
     job = c.post(f"/v1/projects/{pid}/generation-jobs", json=cfg).json()
     r = wait_job(c, job["id"])
     if r["status"] != "succeeded":
-        if "database is locked" in (r.get("error") or ""):
-            pytest.xfail("job failed on sqlite lock contention while racing pollers "
-                         "executed it (queued→running claim is not atomic)")
         raise AssertionError(f"generation job failed: {r.get('error')}")
     return job["id"]
 
@@ -214,13 +216,13 @@ def test_full_pipeline_determinism_two_fresh_projects():
         assert any(x["transform_trace"] for x in norm_a)
         assert any(t["text"] != t["clean"] for x in norm_a for t in x["turns"])
 
-        # KNOWN BUG (reported, not fixable from this file): if a queued job is
-        # claimed by two live pollers it runs twice and duplicates every case
-        # byte-for-byte. Guard the no-duplicates property anyway: this passes
-        # once job claiming is atomic and xfails — never fails — until then.
-        if dups_a or dups_b:
-            pytest.xfail(f"queued generate job executed twice by racing job pollers "
-                         f"({dups_a} duplicate payloads in A, {dups_b} in B)")
+        # Regression guard (was a conditional xfail while the queued→running
+        # claim raced): execute_job now claims a job with a single conditional
+        # UPDATE, so two live pollers can never double-execute it — duplicated
+        # payloads are a hard failure, not an expected condition.
+        assert not dups_a and not dups_b, \
+            f"queued generate job executed twice by racing job pollers " \
+            f"({dups_a} duplicate payloads in A, {dups_b} in B)"
 
 
 # ---- 2. seed sensitivity ----
@@ -295,17 +297,13 @@ def test_review_approve_preserves_content_edit_applies_edits():
         assert c.post(f"/v1/projects/{pid}/test-cases/{edited['id']}/review",
                       json={"decision": "maybe"}).status_code == 422
 
-        # KNOWN BUG (reported to the app owners, not fixable from this test file):
-        # the edit endpoint mutates turns in place (c.turns[i]["text"] = ...), which
-        # plain SQLAlchemy JSON columns do not track as a change, so a user_turns
-        # edit shows in the review response but is silently lost on reload
-        # (expected.response, which IS reassigned, persists fine). Guard the full
-        # persistence contract anyway: this passes once the app is fixed and xfails
-        # — never fails — until then.
+        # Regression guard (was a conditional xfail): the review endpoint now
+        # flag_modifies the JSON turns column, so a user_turns edit persists —
+        # a silent loss on reload is a hard failure.
         got = c.get(f"/v1/projects/{pid}/test-cases/{edited['id']}").json()
-        if got["turns"][0]["text"] != new_text:
-            pytest.xfail("user_turns edit not persisted: review endpoint mutates the "
-                         "JSON turns column in place (no mutation tracking)")
+        assert got["turns"][0]["text"] == new_text, \
+            "user_turns edit not persisted: review endpoint mutates the " \
+            "JSON turns column in place (no mutation tracking)"
 
 
 # ---- 4. §8.6 settings→job precedence, end-to-end through HTTP ----
@@ -335,11 +333,10 @@ def test_settings_generation_count_drives_job_end_to_end():
         assert len(distinct_b) == 2, \
             f"job-level count=2 should yield exactly 2 distinct cases, got {len(distinct_b)}"
 
-        # KNOWN BUG (reported): the runner's queued→running claim is not atomic,
-        # so with more than one live poller a queued job can execute twice and
-        # duplicate every case byte-for-byte. Guard the no-duplicates property:
-        # this passes once claiming is atomic and xfails — never fails — until then.
-        if len(cases_a) != len(distinct_a) or len(cases_b) != len(distinct_b):
-            pytest.xfail(f"queued generate job executed twice by racing job pollers "
-                         f"(A: {len(cases_a)} cases for {len(distinct_a)} distinct, "
-                         f"B: {len(cases_b)} for {len(distinct_b)})")
+        # Regression guard (was a conditional xfail): job claiming is atomic
+        # (single conditional UPDATE queued→running), so a queued job can never
+        # execute twice — duplicated cases are a hard failure.
+        assert len(cases_a) == len(distinct_a) and len(cases_b) == len(distinct_b), \
+            f"queued generate job executed twice by racing job pollers " \
+            f"(A: {len(cases_a)} cases for {len(distinct_a)} distinct, " \
+            f"B: {len(cases_b)} for {len(distinct_b)})"
