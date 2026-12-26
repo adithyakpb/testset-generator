@@ -10,6 +10,9 @@ ENV VITE_API_URL=$VITE_API_URL
 # Leave unset/empty for a real self-hosted build (default).
 ARG VITE_DEMO=""
 ENV VITE_DEMO=$VITE_DEMO
+# Must match the api's API_KEY when that is set (gated /v1 surface). Unset = open.
+ARG VITE_API_KEY=""
+ENV VITE_API_KEY=$VITE_API_KEY
 RUN npm run build
 
 # ---- serve stage ----

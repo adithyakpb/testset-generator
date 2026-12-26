@@ -17,6 +17,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 
+from .auth import require_api_key
 from .core import exporters
 from .core.crypto import decrypt, encrypt
 from .core.demo import DEMO_PROJECT_NAME, build_demo_project
@@ -28,7 +29,9 @@ from .internal_jobs import maybe_enqueue
 from .jobs import StageOrderError, require_anonymized, resolve_effective
 from .settings_schema import deep_merge, migrate_legacy, resolve
 
-router = APIRouter(prefix="/v1")
+# Router-level dependency: every /v1 route is gated by the optional static API
+# key (app/auth.py — open when API_KEY is unset, 401 otherwise).
+router = APIRouter(prefix="/v1", dependencies=[Depends(require_api_key)])
 
 
 def _validation_detail(e: ValidationError) -> dict:

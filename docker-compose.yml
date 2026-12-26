@@ -28,6 +28,14 @@ services:
       # --- design 02.4 env wiring ---
       DATABASE_URL: postgresql+psycopg://postgres:${POSTGRES_PASSWORD:-postgres}@postgres:5432/testset_gen
       SECRET_KEY: ${SECRET_KEY:-change-me-in-production}
+      # "production" enforces the secure-boot gates: the API REFUSES TO START on
+      # an unset/placeholder SECRET_KEY or a missing cryptography stack. Leave
+      # unset for dev/self-host convenience.
+      ENVIRONMENT: ${ENVIRONMENT:-}
+      # Optional static API key gating every /v1 route (X-API-Key / Bearer).
+      # Unset = open API (loopback-only default posture). When set, the web UI
+      # must be built with the same value (VITE_API_KEY build arg below).
+      API_KEY: ${API_KEY:-}
       # mock | openai | openrouter | anthropic | ollama — all real routes
       # (openrouter base: https://openrouter.ai/api/v1, free-model default
       # google/gemma-4-26b-a4b-it:free). An empty LLM_API_KEY is fine: with no
@@ -85,6 +93,9 @@ services:
         # (The Cloudflare Pages demo sets VITE_DEMO=1 in deploy-pages.yml,
         # NOT here — leave it empty in your .env.)
         VITE_DEMO: "${VITE_DEMO:-}"
+        # Must match the api's API_KEY when that is set (every /v1 call then
+        # carries X-API-Key). Unset on both sides = open API (default).
+        VITE_API_KEY: "${API_KEY:-}"
     environment:
       # Declarative twin of the target nginx.conf already hardcodes
       # (http://api:8000); kept so the proxy target is visible/composable.

@@ -6,6 +6,16 @@
 
 const BASE = (import.meta.env.VITE_API_URL as string | undefined)?.replace(/\/$/, "") || "/api";
 
+/** Optional static API key (backend app/auth.py: when the server sets API_KEY,
+ * every /v1 call must present it). Baked at build time via VITE_API_KEY —
+ * same exposure class as the BYOK key in localStorage: this is a single-tenant
+ * tool, not a multi-secret vault. Unset (default) → no header, open API. */
+const API_KEY = (import.meta.env.VITE_API_KEY as string | undefined)?.trim() || "";
+
+function authHeaders(extra: Record<string, string> = {}): Record<string, string> {
+  return API_KEY ? { ...extra, "X-API-Key": API_KEY } : extra;
+}
+
 export type Role = "admin" | "user";
 
 export interface Project {
@@ -443,7 +453,7 @@ export interface ApiClient {
 
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${BASE}/v1${path}`, {
-    headers: { "Content-Type": "application/json" },
+    headers: authHeaders({ "Content-Type": "application/json" }),
     ...init,
   });
   if (!res.ok) throw new Error(`API ${res.status}: ${await res.text()}`);
@@ -549,7 +559,11 @@ class HttpApi implements ApiClient {
     const pid = await this.project();
     const fd = new FormData();
     fd.append("file", file, file.name);
-    const res = await fetch(`${BASE}/v1/projects/${pid}/seeds`, { method: "POST", body: fd });
+    const res = await fetch(`${BASE}/v1/projects/${pid}/seeds`, {
+      method: "POST",
+      body: fd,
+      headers: authHeaders(),
+    });
     if (!res.ok) throw new Error(`API ${res.status}: ${await res.text()}`);
     const out = (await res.json()) as { ingested: number };
     return {
@@ -1727,7 +1741,7 @@ export async function initApi(): Promise<InitResult> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 2500);
   try {
-    const res = await fetch(`${BASE}/v1/projects`, { signal: controller.signal });
+    const res = await fetch(`${BASE}/v1/projects`, { signal: controller.signal, headers: authHeaders() });
     clearTimeout(timer);
     if (!res.ok) {
       return { demo: false, unreachable: true, error: `API responded ${res.status} at ${BASE}/v1/projects` };
