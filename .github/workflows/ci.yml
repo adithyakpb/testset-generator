@@ -18,8 +18,15 @@ jobs:
           python-version: "3.12"
           cache: pip
           cache-dependency-path: backend/pyproject.toml
-      - run: pip install -e .
-      - run: pytest -q
+      # dev = pytest/pytest-cov/ruff; nlp = the optional realism engines.
+      # Installing the nlp extra turns the three skipif-gated NLP tests green
+      # instead of silently skipping them (presidio NER, nlpaug, indic).
+      - run: pip install -e ".[dev,nlp]"
+      - name: spaCy model (presidio NER path)
+        run: python -m spacy download en_core_web_sm
+      - run: ruff check .
+      - name: pytest (coverage floor 88%; local baseline is 90%)
+        run: pytest -q --cov=app --cov-report=term-missing --cov-fail-under=88
         env:
           DATABASE_URL: sqlite:///./test.db   # unit tests should not need Postgres
           SECRET_KEY: ci-secret
@@ -37,10 +44,35 @@ jobs:
           cache: npm
           cache-dependency-path: frontend/package-lock.json
       - run: npm ci
-      - run: npm run lint --if-present
+      - run: npm run lint
       - run: npm run build
         env:
           VITE_API_URL: ""   # same-origin /api build (real mode; VITE_DEMO unset)
+
+  # The Workers migration (cloudflare/): workflow step-logic tests run under
+  # the workerd pool — which Docker-builds the pipeline container image from
+  # wrangler.jsonc, so this job also validates that image builds — plus the
+  # workerd API tests and the worker typecheck. None of these ran in CI before.
+  cloudflare:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: cloudflare
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22   # wrangler 4.x requires >=22.12
+          cache: npm
+          cache-dependency-path: cloudflare/package-lock.json
+      - run: npm ci
+      # The workerd pool Docker-builds container/Dockerfile (wrangler.jsonc
+      # containers binding); that image COPYs .stage/, which only the
+      # prebuild/predeploy scripts populate — npm test does not run them.
+      - run: sh container/stage_backend.sh
+      - run: npm test                                  # workflow tests (workerd pool)
+      - run: npx vitest run --config vitest.api.config.ts  # API tests (workerd, D1 stubbed)
+      - run: npm run typecheck
 
   # Smoke: the shipped api image must actually boot against Postgres.
   # Catches image-level breakage the pytest job can't see (e.g. build-audit
