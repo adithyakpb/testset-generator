@@ -72,6 +72,7 @@ def test_migration_roundtrip_sqlite(tmp_path, monkeypatch):
 def test_init_db_postgres_uses_alembic(monkeypatch):
     """postgres DATABASE_URL -> alembic upgrade head, never create_all (§2.4)."""
     import alembic.command
+
     import app.db as appdb
 
     calls, create_all_calls = [], []
@@ -96,6 +97,7 @@ def test_init_db_postgres_uses_alembic(monkeypatch):
 def test_init_db_sqlite_uses_create_all(tmp_path, monkeypatch):
     """sqlite DATABASE_URL -> create_all on the app engine, alembic untouched."""
     import alembic.command
+
     import app.db as appdb
 
     upgrades, create_all_calls = [], []

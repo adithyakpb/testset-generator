@@ -5,7 +5,6 @@ import json
 import pytest
 import yaml
 
-from app.core import exporters
 from app.core.exporters import SUPPORTED, _promptfoo_assert, export
 from app.core.spec_compiler import compile_assertions
 
@@ -107,7 +106,7 @@ def test_promptfoo_covers_every_compile_assertions_type():
     assert {a["scorer"] for a in assertions} == {"regex", "llm_judge", "length"}
     mapped = [_promptfoo_assert(a) for a in assertions]
     by_source = collections.defaultdict(list)
-    for a, m in zip(assertions, mapped):
+    for a, m in zip(assertions, mapped, strict=True):
         by_source[a["source"]].append(m)
     assert by_source["must_include"] == [{"type": "contains", "value": "order within 30 days"}]
     assert by_source["must_not_include"][0] == {"type": "not-contains", "value": "50% refund"}

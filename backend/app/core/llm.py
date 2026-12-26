@@ -174,7 +174,8 @@ def _log_call(*, system: str, user: str, model: str, prompt_tokens: int, complet
     """Append one llm_calls row (§8.2 token/cost logging). Best-effort: the
     insert uses its own short-lived session and never fails the call."""
     try:
-        from ..db import LLMCall, SessionLocal, id as new_id
+        from ..db import LLMCall, SessionLocal
+        from ..db import id as new_id
         ctx = _job_ctx.get() or {}
         with SessionLocal() as db:
             db.add(LLMCall(
@@ -185,7 +186,7 @@ def _log_call(*, system: str, user: str, model: str, prompt_tokens: int, complet
                 prompt_tokens=prompt_tokens, completion_tokens=completion_tokens,
                 latency_ms=latency_ms))
             db.commit()
-    except Exception:  # noqa: BLE001 — §8.2: logging must never fail the call
+    except Exception:
         log.warning("llm_calls row not persisted", exc_info=True)
 
 
@@ -232,8 +233,8 @@ def _mock_codemix(user: str) -> str:
     for en, hi in HINGLISH_SUBS.items():
         if n >= 3:
             break
-        if re.search(rf"\b{re.escape(en)}\b", text, flags=re.I):
-            text = re.sub(rf"\b{re.escape(en)}\b", hi, text, count=1, flags=re.I)
+        if re.search(rf"\b{re.escape(en)}\b", text, flags=re.IGNORECASE):
+            text = re.sub(rf"\b{re.escape(en)}\b", hi, text, count=1, flags=re.IGNORECASE)
             n += 1
     return text
 
@@ -402,7 +403,7 @@ def _free_model_list() -> list[str]:
                        and str((m.get("pricing") or {}).get("completion")) == "0"),
                       key=lambda t: t[0], reverse=True)
         _free_models_cache = {"fetched_at": now, "models": [mid for _, mid in free]}
-    except Exception:  # noqa: BLE001 — the catalog is an optimization, not a dependency
+    except Exception:
         log.warning("free-model catalog fetch failed; fallback may be unavailable",
                     exc_info=True)
         if _free_models_cache is None:

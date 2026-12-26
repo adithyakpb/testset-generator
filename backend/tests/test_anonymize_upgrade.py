@@ -36,7 +36,7 @@ def test_spans_reference_original_coordinates():
     for sp in spans:
         raw = text[sp["start"]:sp["end"]]
         assert raw and raw not in out
-    assert set(sp["type"] for sp in spans) == {"email", "phone", "card"}
+    assert set(sp["type"] for sp in spans) == {"email", "phone", "card"}  # noqa: C401 — generator-in-set is the clearer form here
 
 
 def test_name_span_covers_value_not_trigger():

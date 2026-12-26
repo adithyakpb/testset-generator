@@ -14,7 +14,7 @@ from alembic import context
 # Make the backend package importable regardless of cwd (CLI or programmatic).
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app.db import Base  # noqa: E402
+from app.db import Base
 
 config = context.config
 

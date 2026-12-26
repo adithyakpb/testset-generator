@@ -14,33 +14,33 @@ from collections import Counter
 try:  # pulls sentence-transformers; may fail even when keybert is present
     import keybert  # noqa: F401
     KEYBERT_AVAILABLE = True
-except Exception:  # pragma: no cover
+except Exception:  # pragma: no cover  # noqa: BLE001
     KEYBERT_AVAILABLE = False
 
 try:
     import spacy  # noqa: F401
     SPACY_AVAILABLE = True
-except Exception:  # pragma: no cover
+except Exception:  # pragma: no cover  # noqa: BLE001
     SPACY_AVAILABLE = False
 
 try:
-    from model2vec import StaticModel  # noqa: F401
+    from model2vec import StaticModel
     MODEL2VEC_AVAILABLE = True
-except Exception:  # pragma: no cover
+except Exception:  # pragma: no cover  # noqa: BLE001
     MODEL2VEC_AVAILABLE = False
 
 try:
     from sklearn.cluster import HDBSCAN
     from sklearn.feature_extraction.text import TfidfVectorizer
     SKLEARN_AVAILABLE = True
-except Exception:  # pragma: no cover
+except Exception:  # pragma: no cover  # noqa: BLE001
     SKLEARN_AVAILABLE = False
 
-STOP = set("a an the i me my we you your he she it is am are was were be been do does did to of in on for with and or but not this that what where how can could will would should please sir ma'am hi hello hey ok okay so very much at from as by the".split())
+STOP = {"a", "an", "the", "i", "me", "my", "we", "you", "your", "he", "she", "it", "is", "am", "are", "was", "were", "be", "been", "do", "does", "did", "to", "of", "in", "on", "for", "with", "and", "or", "but", "not", "this", "that", "what", "where", "how", "can", "could", "will", "would", "should", "please", "sir", "ma'am", "hi", "hello", "hey", "ok", "okay", "so", "very", "much", "at", "from", "as", "by"}
 
 # Single source of truth (audit R1): the Hinglish vocabulary lives in vocab.py;
 # analyze (and jobs.py / transforms.py via this re-export) read it from there.
-from .vocab import DEVANAGARI_RE, HINGLISH_WORDS  # noqa: E402
+from .vocab import DEVANAGARI_RE, HINGLISH_WORDS
 
 M2V_MODEL_ID = "minishlab/potion-base-8M"
 
@@ -65,7 +65,7 @@ def _get_m2v():
         import huggingface_hub
         folder = huggingface_hub.snapshot_download(M2V_MODEL_ID, local_files_only=True)
         _M2V = StaticModel.from_pretrained(folder, force_download=False)
-    except Exception:
+    except Exception:  # noqa: BLE001
         _M2V = None
     return _M2V
 
@@ -89,7 +89,7 @@ def _get_keybert():
     try:
         from keybert import KeyBERT
         _KEYBERT = KeyBERT(model=m2v)
-    except Exception:
+    except Exception:  # noqa: BLE001
         _KEYBERT = None
     return _KEYBERT
 
@@ -107,7 +107,7 @@ def _get_spacy():
         if not spacy.util.is_package("en_core_web_sm"):
             raise OSError("en_core_web_sm not installed")
         _SPACY_NLP = spacy.load("en_core_web_sm", disable=["parser", "lemmatizer", "tagger", "attribute_ruler"])
-    except Exception:
+    except Exception:  # noqa: BLE001
         _SPACY_NLP = None
     return _SPACY_NLP
 
@@ -144,7 +144,7 @@ def extract_lexicon(texts: list[str], min_term_freq: int = 2, ngram_range: tuple
             rows = _lexicon_from_keybert(kb, texts, counts, ngram_range, min_term_freq, top_k, diversity, entities)
             if rows:
                 return rows
-        except Exception:
+        except Exception:  # noqa: BLE001,S110
             pass  # any embedding/KeyBERT failure degrades to the TF path
     rows = _lexicon_from_tf(counts, min_term_freq, top_k)
     if entities:
@@ -204,7 +204,7 @@ def _lexicon_from_keybert(kb, texts: list[str], counts: Counter, ngram_range: tu
     for ent in entities:
         scored.setdefault(ent, 1.0)  # entities enter the pool regardless of MMR
     rows: list[dict] = []
-    for phrase, score in sorted(scored.items(), key=lambda kv: (-kv[1], kv[0])):
+    for phrase, _score in sorted(scored.items(), key=lambda kv: (-kv[1], kv[0])):
         freq = max(counts.get(phrase, 0), entities.get(phrase, 0))
         if freq < min_term_freq and phrase not in entities and len(rows) >= 10:
             continue
@@ -229,7 +229,7 @@ def _ner_terms(texts: list[str]) -> dict[str, int]:
                 if all(w in STOP or w in HINGLISH_WORDS for w in term.split()):
                     continue
                 ents[term] += 1
-    except Exception:
+    except Exception:  # noqa: BLE001
         return ents  # partial results beat none
     return ents
 
@@ -325,7 +325,7 @@ def cluster_intents(texts: list[str], ids: list[str], min_cluster_size: int = 2,
             clusters = _cluster_hdbscan(texts, ids, min_cluster_size, max_clusters, embedding_backend)
             if clusters:
                 return clusters
-        except Exception:
+        except Exception:  # noqa: BLE001,S110
             pass  # any embedding/clustering failure degrades to keyword buckets
     return _cluster_keywords(texts, ids, min_cluster_size, max_clusters)
 
@@ -337,14 +337,14 @@ def _embed(texts: list[str], embedding_backend: str = "auto"):
     if m is not None:
         try:
             return m.encode(texts)
-        except Exception:
+        except Exception:  # noqa: BLE001,S110
             pass
     try:
         X = TfidfVectorizer(ngram_range=(1, 2), sublinear_tf=True).fit_transform(texts)
         if X.shape[0] * X.shape[1] > 20_000_000:
             return None  # too big to densify; use the keyword fallback
         return X.toarray()
-    except Exception:
+    except Exception:  # noqa: BLE001
         return None
 
 

@@ -16,7 +16,8 @@ from sqlalchemy import select
 
 
 def client():
-    import os, tempfile
+    import os
+    import tempfile
     os.environ["DATABASE_URL"] = f"sqlite:///{tempfile.mkdtemp()}/t.db"
     from app.main import app
     return TestClient(app).__enter__()  # enter ctx so startup (init_db; demo seed only if SEED_DEMO) runs
@@ -42,7 +43,8 @@ def _orm_seed(db, pid, text):
     """SeedRecord the way upload_seeds persists it (§8.1, audit P1-2): raw text
     ONLY in raw_text_enc (encrypted); the plaintext `text` column stays NULL."""
     from app.core.crypto import encrypt
-    from app.db import SeedRecord, id as new_id
+    from app.db import SeedRecord
+    from app.db import id as new_id
     db.add(SeedRecord(id=new_id("seed"), project_id=pid, text=None,
                       content_hash=hashlib.sha256(text.encode()).hexdigest()[:16],
                       raw_text_enc=encrypt(text)))
@@ -50,7 +52,8 @@ def _orm_seed(db, pid, text):
 
 def _run_anonymize(pid):
     """Queue + execute an anonymize job directly (no API/poller)."""
-    from app.db import Job, SessionLocal, id as new_id
+    from app.db import Job, SessionLocal
+    from app.db import id as new_id
     from app.jobs import execute_job
     db = SessionLocal()
     job = Job(id=new_id("job"), project_id=pid, type="anonymize", status="queued")
@@ -128,7 +131,8 @@ def test_gateway_failure_logs_zero_row(monkeypatch):
 
     from app.core import llm
     from app.core.llm import set_job_context
-    from app.db import Job, LLMCall, Project, SessionLocal, id as new_id
+    from app.db import Job, LLMCall, Project, SessionLocal
+    from app.db import id as new_id
 
     monkeypatch.setattr(time, "sleep", lambda s: None)  # skip retry backoff
 
@@ -176,7 +180,8 @@ def test_gateway_failure_logs_zero_row(monkeypatch):
 
 def test_retention_never_blanks_raw_but_generation_survives():
     from app.core.demo import DEMO_SPEC
-    from app.db import Job, Project, ResponseSpec, SessionLocal, TestCase, id as new_id
+    from app.db import Job, Project, ResponseSpec, SessionLocal, TestCase
+    from app.db import id as new_id
     from app.jobs import execute_job, run_analysis
 
     db = SessionLocal()
@@ -218,7 +223,8 @@ def test_retention_never_blanks_raw_but_generation_survives():
 
 
 def test_retention_until_curated_purges_only_after_approval():
-    from app.db import Project, SessionLocal, TestCase, id as new_id
+    from app.db import Project, SessionLocal, TestCase
+    from app.db import id as new_id
 
     db = SessionLocal()
     try:
@@ -249,7 +255,8 @@ def test_retention_until_curated_purges_only_after_approval():
 
 
 def test_retention_forever_keeps_raw():
-    from app.db import Project, SessionLocal, id as new_id
+    from app.db import Project, SessionLocal
+    from app.db import id as new_id
 
     db = SessionLocal()
     try:
@@ -304,8 +311,9 @@ def test_rejects_persist_and_listing():
 # ---- crypto (§8.1) ----
 
 def test_crypto_roundtrip_and_degradation(monkeypatch):
-    from app.core import crypto
     from cryptography.fernet import Fernet as RealFernet
+
+    from app.core import crypto
 
     monkeypatch.setenv("SECRET_KEY", "unit-test-secret")
     raw = "my email is a@b.com, order 12345 is late"

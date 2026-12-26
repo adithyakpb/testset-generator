@@ -23,7 +23,8 @@ from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from .core import analyze, anonymize, crypto, generate, llm, transforms
-from .db import Job, LLMCall, LexiconTerm, Project, RegisterProfile, SessionLocal, TestCase, IntentCluster, SeedRecord, id as new_id
+from .db import IntentCluster, Job, LexiconTerm, LLMCall, Project, RegisterProfile, SeedRecord, SessionLocal, TestCase
+from .db import id as new_id
 from .settings_schema import ProjectSettings, migrate_legacy, resolve
 
 log = logging.getLogger("jobs")
@@ -78,9 +79,9 @@ ignored, §8.6; jobs surface the failure loudly, §8.4).
             eff["transform"]["preset"] = v
         elif key == "use_llm":
             eff["transform"]["use_llm"] = v
-    if jc.get("messiness") is None:
-        if "preset" not in (ps.get("transform") or {}) and "messiness" in (ps.get("generation") or {}):
-            eff["transform"]["preset"] = eff["generation"]["messiness"]
+    if jc.get("messiness") is None and "preset" not in (ps.get("transform") or {}) \
+            and "messiness" in (ps.get("generation") or {}):
+        eff["transform"]["preset"] = eff["generation"]["messiness"]
     # validate the six groups so bad job-level values fail loudly (§8.4)
     ProjectSettings.model_validate({g: eff[g] for g in _GROUPS})
     out = {k: v for k, v in jc.items() if k not in _JOB_GROUP_KEYS}
@@ -407,6 +408,6 @@ async def poller(poll_interval: float = 1.0) -> None:
                 await asyncio.to_thread(execute_job, job_id)
             else:
                 await asyncio.sleep(poll_interval)
-        except Exception:  # noqa: BLE001
+        except Exception:
             log.exception("poller error")
             await asyncio.sleep(2)

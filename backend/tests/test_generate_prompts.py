@@ -96,7 +96,7 @@ def test_determinism_same_seed_same_prompts(capture):
 
 def test_variant_modes(capture):
     generate.generate_single_turn(CTX, DEMO_SPEC, INTENT, 1, 42, variant_mode="edge_case")
-    edge_system, edge_user = capture[0]
+    _edge_system, edge_user = capture[0]
     assert "VARIANT: edge_case" in edge_user
     capture.clear()
     generate.generate_single_turn(CTX, DEMO_SPEC, INTENT, 1, 42)  # default = paraphrase

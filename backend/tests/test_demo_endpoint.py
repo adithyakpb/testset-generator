@@ -29,7 +29,8 @@ from app.core.demo import DEMO_SPEC, DEMO_TEXTS
 
 
 def client():
-    import os, tempfile
+    import os
+    import tempfile
     os.environ["DATABASE_URL"] = f"sqlite:///{tempfile.mkdtemp()}/t.db"
     os.environ.pop("SEED_DEMO", None)  # keep the boot demo out of the damper counts
     from app.main import app
@@ -41,7 +42,7 @@ def wait_job(c, job_id, timeout=60):
     for _ in range(timeout * 5):
         try:
             r = c.get(f"/v1/jobs/{job_id}").json()
-        except Exception as e:  # noqa: BLE001
+        except Exception as e:
             if "database is locked" not in str(e):
                 raise
             time.sleep(0.2)
@@ -135,7 +136,8 @@ def test_demo_spam_damper_caps_demo_projects():
     created; normal project creation is untouched by the damper."""
     c = client()
     with c:
-        from app.db import Project, SessionLocal, id as new_id
+        from app.db import Project, SessionLocal
+        from app.db import id as new_id
         from app.routers import DEMO_CAP
 
         def demo_count(db):
@@ -153,7 +155,7 @@ def test_demo_spam_damper_caps_demo_projects():
             assert demo_count(db) == DEMO_CAP
 
             # at the cap: still allowed (the check is strictly > DEMO_CAP)...
-            body = _demo(c, "Demo at the cap")
+            _body = _demo(c, "Demo at the cap")
             assert demo_count(db) == DEMO_CAP + 1
             # ...one past the cap: 429, and nothing was created
             r = c.post("/v1/demo-project", json={"name": "Demo over the cap"})

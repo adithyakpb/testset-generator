@@ -31,7 +31,7 @@ def parse_upload(filename: str, data: bytes, max_record_chars: int = 8000) -> tu
         })
         record_rows.append(idx)
 
-    if name.endswith(".jsonl") or name.endswith(".json"):
+    if name.endswith((".jsonl", ".json")):
         for i, line in enumerate(data.decode("utf-8", errors="replace").splitlines()):
             line = line.strip()
             if not line:
@@ -61,7 +61,7 @@ def parse_upload(filename: str, data: bytes, max_record_chars: int = 8000) -> tu
     # source row index, not the running count of kept records
     seen: set[str] = set()
     deduped: list[dict] = []
-    for r, src_row in zip(records, record_rows):
+    for r, src_row in zip(records, record_rows, strict=True):
         if r["content_hash"] in seen:
             rejects.append({"row_index": src_row, "reason": "duplicate", "raw_excerpt": r["text"][:120]})
             continue

@@ -20,7 +20,6 @@ import io
 import json
 import time
 
-import pytest
 from fastapi.testclient import TestClient
 
 # Mixed English/Hinglish support corpus (one PII line so the anonymize stage
@@ -72,7 +71,8 @@ SPEC_DOC = {
 
 
 def client():
-    import os, tempfile
+    import os
+    import tempfile
     os.environ["DATABASE_URL"] = f"sqlite:///{tempfile.mkdtemp()}/t.db"
     from app.main import app
     return TestClient(app)  # tests `with` this so startup runs AND the test's poller dies at exit
@@ -86,7 +86,7 @@ def wait_job(c, job_id, timeout=60):
     for _ in range(timeout * 5):
         try:
             r = c.get(f"/v1/jobs/{job_id}").json()
-        except Exception as e:  # noqa: BLE001
+        except Exception as e:
             if "database is locked" not in str(e):
                 raise
             time.sleep(0.2)
@@ -171,7 +171,7 @@ def _first_diff(a, b):
     """Human-readable first divergence for the failure message."""
     if len(a) != len(b):
         return f"case counts differ: {len(a)} vs {len(b)}"
-    for i, (x, y) in enumerate(zip(a, b)):
+    for i, (x, y) in enumerate(zip(a, b, strict=True)):  # lengths equal: the check above returned otherwise
         if x != y:
             for k in sorted(set(x) | set(y)):
                 if x.get(k) != y.get(k):

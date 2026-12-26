@@ -25,7 +25,7 @@ try:  # optional dep; never required for sqlite/dev (mirrors PRESIDIO_AVAILABLE)
     from pgvector.sqlalchemy import Vector  # noqa: F401
 
     PGVECTOR_AVAILABLE = True
-except Exception:  # pragma: no cover
+except Exception:  # pragma: no cover  # noqa: BLE001
     PGVECTOR_AVAILABLE = False
 
 # model2vec potion-base-8M output dimension; matches migration 0001's vector(256)
@@ -52,7 +52,7 @@ def backend_is_vector(engine=None) -> bool:
                 conn.execute(text("SELECT 1 FROM pg_extension WHERE extname = 'vector'")).first()
                 is not None
             )
-    except Exception:
+    except Exception:  # noqa: BLE001
         return False
 
 
@@ -68,11 +68,10 @@ def store_embedding(db, obj, vec) -> None:
     vals = [float(x) for x in vec]
     if backend_is_vector():
         db.flush()  # row must exist before the raw UPDATE
+        # table name is a class-defined constant (never user input) — safe to
+        # interpolate; the VALUE rides a bound parameter
         db.execute(
-            text(
-                "UPDATE %s SET embedding = CAST(:v AS vector) WHERE id = :id"
-                % obj.__tablename__
-            ),
+            text(f"UPDATE {obj.__tablename__} SET embedding = CAST(:v AS vector) WHERE id = :id"),
             {"v": _pg_literal(vals), "id": obj.id},
         )
         db.expire(obj, ["embedding"])
@@ -93,8 +92,8 @@ def nearest(db, model, vec, k: int = 5) -> list:
     if backend_is_vector():
         rows = db.execute(
             text(
-                "SELECT id, embedding <-> CAST(:v AS vector) AS dist FROM %s "
-                "WHERE embedding IS NOT NULL ORDER BY dist LIMIT :k" % model.__tablename__
+                f"SELECT id, embedding <-> CAST(:v AS vector) AS dist FROM {model.__tablename__} "
+                "WHERE embedding IS NOT NULL ORDER BY dist LIMIT :k"
             ),
             {"v": _pg_literal(vals), "k": k},
         ).fetchall()
@@ -105,7 +104,7 @@ def nearest(db, model, vec, k: int = 5) -> list:
     def _cos_dist(a: list[float]) -> float:
         if len(a) != len(vals):
             return float("inf")  # incomparable dimension -- never ranks
-        num = sum(x * y for x, y in zip(a, vals))
+        num = sum(x * y for x, y in zip(a, vals, strict=True))
         na = math.sqrt(sum(x * x for x in a))
         nv = math.sqrt(sum(y * y for y in vals))
         if na == 0.0 or nv == 0.0:

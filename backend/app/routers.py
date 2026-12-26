@@ -23,8 +23,20 @@ from .core.crypto import decrypt, encrypt
 from .core.demo import DEMO_PROJECT_NAME, build_demo_project
 from .core.ingest import parse_upload
 from .core.spec_compiler import validate_spec
-from .db import (IntentCluster, Job, LexiconTerm, Project, RegisterProfile, ResponseSpec,
-                 SeedRecord, TestCase, Testset, UploadReject, get_db, id as new_id)
+from .db import (
+    IntentCluster,
+    Job,
+    LexiconTerm,
+    Project,
+    RegisterProfile,
+    ResponseSpec,
+    SeedRecord,
+    TestCase,
+    Testset,
+    UploadReject,
+    get_db,
+)
+from .db import id as new_id
 from .internal_jobs import maybe_enqueue
 from .jobs import StageOrderError, require_anonymized, resolve_effective
 from .settings_schema import deep_merge, migrate_legacy, resolve
@@ -63,7 +75,7 @@ def create_project(body: ProjectIn, db: Session = Depends(get_db)):
     try:
         resolve(body.settings)  # §8.6: settings validated on write; unknown keys rejected
     except ValidationError as e:
-        raise HTTPException(422, detail=_validation_detail(e))
+        raise HTTPException(422, detail=_validation_detail(e)) from e
     p = Project(id=new_id("proj"), name=body.name, settings=migrate_legacy(body.settings))
     db.add(p)
     db.commit()
@@ -91,7 +103,7 @@ def put_settings(pid: str, body: dict, db: Session = Depends(get_db)):
     try:
         resolved = resolve(merged)
     except ValidationError as e:
-        raise HTTPException(422, detail=_validation_detail(e))
+        raise HTTPException(422, detail=_validation_detail(e)) from e
     p.settings = merged
     db.commit()
     return {"project_id": pid, "settings": merged, "resolved": resolved}
@@ -210,7 +222,7 @@ def _409_unless_anonymized(db: Session, pid: str, stage: str) -> None:
     try:
         require_anonymized(db, pid, stage)
     except StageOrderError as e:
-        raise HTTPException(409, detail=str(e))
+        raise HTTPException(409, detail=str(e)) from e
 
 
 @router.post("/projects/{pid}/seeds/anonymize")
@@ -354,7 +366,7 @@ def create_generation_job(pid: str, body: GenJobIn, db: Session = Depends(get_db
     try:
         resolve_effective(project.settings or {}, cfg)
     except ValidationError as e:
-        raise HTTPException(422, detail=_validation_detail(e))
+        raise HTTPException(422, detail=_validation_detail(e)) from e
     # §8.1 structural ordering: generation requires the anonymize stage
     _409_unless_anonymized(db, pid, "generate")
     job = _job(db, "generate", pid, cfg, body.seed)

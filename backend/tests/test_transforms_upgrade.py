@@ -83,7 +83,7 @@ def test_typos_prefer_important_words():
     for s in range(60):
         out = transforms.keyboard_typos(text, 0.5, random.Random(s), lexicon_terms=lex).split(" ")
         assert len(out) == len(orig)  # ops never add/remove words
-        for i, (a, b) in enumerate(zip(orig, out)):
+        for _i, (a, b) in enumerate(zip(orig, out, strict=True)):
             if a != b:
                 hits[a] += 1
     assert hits["is"] == 0 and hits["ok"] == 0  # zero-weight tokens untouched
@@ -97,7 +97,7 @@ def test_cmd_measurement_sanity():
     assert transforms._measured_cmd(base) == 0.0
     mixed, m = transforms.code_mix(base, 0.5, use_llm=False)
     assert mixed != base and 0 < m <= 1 and m > transforms._measured_cmd(base)
-    mixed2, m2 = transforms.code_mix(base, 0.9, use_llm=False)
+    _mixed2, m2 = transforms.code_mix(base, 0.9, use_llm=False)
     assert m2 >= m  # higher target mixes at least as much
 
 
@@ -105,8 +105,8 @@ def test_existing_hinglish_counts_toward_budget():
     en, m_en = transforms.code_mix("what is the status of my order", 0.3, use_llm=False)
     hi, m_hi = transforms.code_mix("kya is the status of my order", 0.3, use_llm=False)
     assert m_en > 0 and m_hi > 0
-    changed_en = sum(1 for a, b in zip(en.split(), "what is the status of my order".split()) if a != b)
-    changed_hi = sum(1 for a, b in zip(hi.split(), "kya is the status of my order".split()) if a != b)
+    changed_en = sum(1 for a, b in zip(en.split(), ["what", "is", "the", "status", "of", "my", "order"], strict=False) if a != b)
+    changed_hi = sum(1 for a, b in zip(hi.split(), ["kya", "is", "the", "status", "of", "my", "order"], strict=False) if a != b)
     assert changed_hi < changed_en  # pre-existing Hinglish reduces the budget
 
 

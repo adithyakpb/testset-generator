@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 import logging
 import os
 from contextlib import asynccontextmanager
@@ -48,10 +49,8 @@ async def lifespan(_app: FastAPI):
     _app.state.poller_task = asyncio.create_task(poller())
     yield
     _app.state.poller_task.cancel()
-    try:
+    with contextlib.suppress(BaseException):  # shutdown is best-effort: cancellation noise must never mask the exit
         await _app.state.poller_task
-    except (asyncio.CancelledError, Exception):  # noqa: BLE001 — shutdown is best-effort
-        pass
 
 
 app = FastAPI(title="testset-generator API", version="0.1.0", lifespan=lifespan)

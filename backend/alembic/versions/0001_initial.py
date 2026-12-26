@@ -13,15 +13,16 @@ this migration (create_all path), but it stays dialect-harmless for tests.
 Revision ID: 0001
 Revises: None
 """
-from typing import Sequence, Union
+from collections.abc import Sequence
 
-from alembic import op
 import sqlalchemy as sa
 
+from alembic import op
+
 revision: str = "0001"
-down_revision: Union[str, None] = None
-branch_labels: Union[str, Sequence[str], None] = None
-depends_on: Union[str, Sequence[str], None] = None
+down_revision: str | None = None
+branch_labels: str | Sequence[str] | None = None
+depends_on: str | Sequence[str] | None = None
 
 _TS = sa.text("CURRENT_TIMESTAMP")
 
@@ -32,7 +33,7 @@ def _ensure_vector_extension(bind) -> bool:
         return False
     try:
         bind.execute(sa.text("CREATE EXTENSION IF NOT EXISTS vector"))
-    except Exception:
+    except Exception:  # noqa: BLE001,S110
         pass  # requires superuser in some setups; extension may be pre-installed
     return (
         bind.execute(sa.text("SELECT 1 FROM pg_extension WHERE extname = 'vector'")).first()
@@ -188,7 +189,7 @@ def upgrade() -> None:
                     f"CREATE INDEX ix_{table}_embedding ON {table} "
                     "USING hnsw (embedding vector_l2_ops)"
                 )
-            except Exception:
+            except Exception:  # noqa: BLE001,S110
                 pass
     else:
         for table in ("lexicon_terms", "seed_records"):

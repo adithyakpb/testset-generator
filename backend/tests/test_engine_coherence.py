@@ -17,7 +17,7 @@ import random
 import pytest
 
 from app.core import analyze, llm, transforms, vocab
-from app.core.spec_compiler import compile_assertions, validate_spec
+from app.core.spec_compiler import validate_spec
 from app.settings_schema import OpsSettings, TransformSettings
 
 TEXT = "Hello, I want to know what is the status of my order 12345"

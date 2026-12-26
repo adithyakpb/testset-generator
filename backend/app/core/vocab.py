@@ -32,7 +32,9 @@ _TOKEN_RE = re.compile(r"[a-z\u0900-\u097F']+")
 # Roman script. Deliberately EXCLUDES English loanwords used in India ("order",
 # "refund", "return", "delivery") and English-identical tokens ("the", "do",
 # "me", "is", "us", "or", "are", "to") — those must count as English for CMI.
-HINGLISH_WORDS = set((
+HINGLISH_WORDS = set((  # noqa: SIM905 — prose-style word bank on purpose: the
+    # literal is written as readable, sectioned lines and split once at the end;
+    # a list literal of ~500 quoted words would be far less maintainable.
     # pronouns & determiners
     "main mai mein hum tum tu aap wo woh vo ye yeh "
     "ise isko isne isse usko usne usse inko unko unhone inse unse iska iski uska uski inka unka isme usme "

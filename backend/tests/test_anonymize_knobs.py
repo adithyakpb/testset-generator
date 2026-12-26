@@ -7,7 +7,6 @@ import pytest
 
 from app.core import anonymize
 
-
 _TEXT = "contact me at riya@example.com or call 9876543210 about order #12345"
 
 

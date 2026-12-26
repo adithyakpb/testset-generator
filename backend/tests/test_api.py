@@ -15,7 +15,8 @@ from app.core.demo import DEMO_SPEC, DEMO_TEXTS  # same dataset the demo seed us
 
 
 def client():
-    import os, tempfile
+    import os
+    import tempfile
     os.environ["DATABASE_URL"] = f"sqlite:///{tempfile.mkdtemp()}/t.db"
     # CHANGED (opt-in demo seeding): keep the gate explicitly OFF here — this
     # module builds its own state via the API instead of the boot-time demo.

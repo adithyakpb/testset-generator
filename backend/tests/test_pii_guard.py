@@ -42,7 +42,8 @@ PIPELINE_SEEDS = [
 
 
 def client():
-    import os, tempfile
+    import os
+    import tempfile
     os.environ["DATABASE_URL"] = f"sqlite:///{tempfile.mkdtemp()}/t.db"
     from app.main import app
     return TestClient(app)  # tests `with` this so startup runs AND the poller dies at exit
@@ -53,7 +54,7 @@ def wait_job(c, job_id, timeout=60):
     for _ in range(timeout * 5):
         try:
             r = c.get(f"/v1/jobs/{job_id}").json()
-        except Exception as e:  # noqa: BLE001
+        except Exception as e:
             if "database is locked" not in str(e):
                 raise
             time.sleep(0.2)
@@ -89,7 +90,8 @@ def _orm_seed(db, pid, text):
     """SeedRecord exactly the way upload_seeds persists it (§8.1, P1-2): raw
     text ONLY in raw_text_enc; the plaintext `text` column stays NULL."""
     from app.core.crypto import encrypt
-    from app.db import SeedRecord, id as new_id
+    from app.db import SeedRecord
+    from app.db import id as new_id
     db.add(SeedRecord(id=new_id("seed"), project_id=pid, text=None,
                       content_hash=hashlib.sha256(text.encode()).hexdigest()[:16],
                       raw_text_enc=encrypt(text)))
@@ -98,7 +100,8 @@ def _orm_seed(db, pid, text):
 def _run_job_direct(pid, jtype, config=None):
     """Queue + execute a job directly (no API/poller) — the "forced" path that
     bypasses the routes' 409 guard and must still fail loudly (§8.4)."""
-    from app.db import Job, SessionLocal, id as new_id
+    from app.db import Job, SessionLocal
+    from app.db import id as new_id
     from app.jobs import execute_job
     db = SessionLocal()
     job = Job(id=new_id("job"), project_id=pid, type=jtype, config=config or {}, status="queued")
@@ -229,7 +232,8 @@ def test_retention_policies_on_encrypted_raw():
     retain_raw=forever → raw_text_enc survives and decrypts (the P1-2 reader
     path that makes 'keep for re-runs' real)."""
     from app.core.crypto import decrypt
-    from app.db import Project, SeedRecord, SessionLocal, id as new_id
+    from app.db import Project, SeedRecord, SessionLocal
+    from app.db import id as new_id
 
     made = {}
     for policy in ("never", "forever"):

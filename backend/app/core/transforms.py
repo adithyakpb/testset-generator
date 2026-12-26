@@ -19,24 +19,25 @@ import random
 import re
 
 from . import llm
+
 # Single source of truth (audit R1): the Hinglish data and the CMD measurement
 # live in vocab.py; transforms keeps only behavior, not word lists.
-from .vocab import CMD_VOCAB as _HINGLISH_OK  # noqa: E402  (verification vocabulary)
-from .vocab import HINGLISH_PHRASES, HINGLISH_SUBS  # noqa: E402  (re-exported for compat)
-from .vocab import measure_cmd as _vocab_measure_cmd  # noqa: E402
+from .vocab import CMD_VOCAB as _HINGLISH_OK
+from .vocab import HINGLISH_PHRASES, HINGLISH_SUBS
+from .vocab import measure_cmd as _vocab_measure_cmd
 
 try:  # optional baseline augmenter; guarded like anonymize.py — offline installs fall back
     import nlpaug.augmenter.char as _nach
     import numpy as _np
     NLPAUG_AVAILABLE = True
-except Exception:  # pragma: no cover
+except Exception:  # pragma: no cover  # noqa: BLE001
     NLPAUG_AVAILABLE = False
 
 try:  # optional Devanagari -> Roman (RESEARCH §2.2: GLUECoS / indic-trans)
     from indic_transliteration import sanscript as _sanscript
     from indic_transliteration.sanscript import transliterate as _itranslit
     INDIC_TRANSLIT_AVAILABLE = True
-except Exception:  # pragma: no cover
+except Exception:  # pragma: no cover  # noqa: BLE001
     INDIC_TRANSLIT_AVAILABLE = False
 
 _DEV_RUN = re.compile(r"[\u0900-\u097F]+")
@@ -69,19 +70,7 @@ for _r, _row in enumerate(_KEYBOARD_ROWS):
 
 # Function words are spared by the ATA weighting (weight 0.2). Keys are stored
 # apostrophe-stripped to match token normalization.
-_FUNCTION_WORDS = frozenset("""a an the i me my we you your he she it him her hers they them
-their theirs its this that these those there here is am are was were be been being do does
-did done doing have has had having to of in on for with and or but not nor so if then than as
-at by from up down out off about into over under again further once what which who whom whose
-when where why how whatever whichever whoever wherever whenever can could will would shall
-should may might must please sir madam maam hi hello hey ok okay thanks thank sorry welcome
-very much many more most some any all both each every few several own same such too only just
-also now then today tomorrow yesterday still yet already always never sometimes often usually
-maybe perhaps probably definitely certainly actually really basically literally seriously
-honestly obviously apparently exactly totally completely absolutely quite rather almost enough
-less least dont cant wont didnt doesnt isnt arent wasnt werent couldnt shouldnt wouldnt im
-ive ill youre youve theyre thats whats lets heres theres
-""".split())
+_FUNCTION_WORDS = frozenset(["a", "an", "the", "i", "me", "my", "we", "you", "your", "he", "she", "it", "him", "her", "hers", "they", "them", "their", "theirs", "its", "this", "that", "these", "those", "there", "here", "is", "am", "are", "was", "were", "be", "been", "being", "do", "does", "did", "done", "doing", "have", "has", "had", "having", "to", "of", "in", "on", "for", "with", "and", "or", "but", "not", "nor", "so", "if", "then", "than", "as", "at", "by", "from", "up", "down", "out", "off", "about", "into", "over", "under", "again", "further", "once", "what", "which", "who", "whom", "whose", "when", "where", "why", "how", "whatever", "whichever", "whoever", "wherever", "whenever", "can", "could", "will", "would", "shall", "should", "may", "might", "must", "please", "sir", "madam", "maam", "hi", "hello", "hey", "ok", "okay", "thanks", "thank", "sorry", "welcome", "very", "much", "many", "more", "most", "some", "any", "all", "both", "each", "every", "few", "several", "own", "same", "such", "too", "only", "just", "also", "now", "then", "today", "tomorrow", "yesterday", "still", "yet", "already", "always", "never", "sometimes", "often", "usually", "maybe", "perhaps", "probably", "definitely", "certainly", "actually", "really", "basically", "literally", "seriously", "honestly", "obviously", "apparently", "exactly", "totally", "completely", "absolutely", "quite", "rather", "almost", "enough", "less", "least", "dont", "cant", "wont", "didnt", "doesnt", "isnt", "arent", "wasnt", "werent", "couldnt", "shouldnt", "wouldnt", "im", "ive", "ill", "youre", "youve", "theyre", "thats", "whats", "lets", "heres", "theres"])
 
 
 def _lex_tokens(lexicon_terms: list[dict] | None) -> frozenset[str]:
@@ -135,7 +124,7 @@ def _nlpaug_word(word: str, seed: int) -> str | None:
         if isinstance(out, list):
             out = out[0] if out else None
         return out if isinstance(out, str) else None
-    except Exception:
+    except Exception:  # noqa: BLE001
         return None
 
 
@@ -230,13 +219,13 @@ def grammar_degrade(text: str, intensity: float, use_llm: bool = True) -> tuple[
         system = f"rewrite informally with grammatical errors ({n} of them), keep meaning and entities"
         try:
             return llm.complete(system, text), "llm"
-        except Exception:
+        except Exception:  # noqa: BLE001,S110
             pass
-    out = re.sub(r"\b(the|a|an)\s+", "", text, flags=re.I)
-    out = re.sub(r"\b(is|are)\b\s?", "", out, flags=re.I)
+    out = re.sub(r"\b(the|a|an)\s+", "", text, flags=re.IGNORECASE)
+    out = re.sub(r"\b(is|are)\b\s?", "", out, flags=re.IGNORECASE)
     if intensity >= 0.5:
-        out = re.sub(r"\b(was|were|has|have|had)\b\s?", "", out, flags=re.I)
-        out = re.sub(r"\bI am\b", "im", out, flags=re.I)
+        out = re.sub(r"\b(was|were|has|have|had)\b\s?", "", out, flags=re.IGNORECASE)
+        out = re.sub(r"\bI am\b", "im", out, flags=re.IGNORECASE)
     if intensity >= 0.8:
         out = out.replace(",", "").replace(".", "")
     return out.rstrip(), "fallback"
@@ -270,12 +259,12 @@ def _transliterate_roman(text: str) -> str:
         try:
             return _itranslit(m.group(0), _from=_sanscript.DEVANAGARI,
                               _to=_sanscript.ITRANS).lower()
-        except Exception:
+        except Exception:  # noqa: BLE001
             return m.group(0)
 
     try:
         return _DEV_RUN.sub(_roman, text)
-    except Exception:
+    except Exception:  # noqa: BLE001
         return text
 
 
@@ -293,11 +282,11 @@ def _code_mix_full(text: str, target_cmd: float, use_llm: bool = True,
         try:
             out = _transliterate_roman(llm.complete(system, text))
             return out, _measured_cmd(out), "llm"
-        except Exception:
+        except Exception:  # noqa: BLE001,S110
             pass
     s = text
     for ph, hi in HINGLISH_PHRASES.items():
-        s = re.sub(rf"\b{re.escape(ph)}\b", hi, s, count=1, flags=re.I)
+        s = re.sub(rf"\b{re.escape(ph)}\b", hi, s, count=1, flags=re.IGNORECASE)
     toks = s.split(" ")
 
     def _hindi(t: str) -> bool:
@@ -353,7 +342,7 @@ def mangle_terms(text: str, lexicon_terms: list[dict], rng: random.Random,
         forms = t.get("typo_forms") or []
         if not forms or rng.random() >= term_prob:
             continue
-        pat = re.compile(re.escape(t["term"]), re.I)
+        pat = re.compile(re.escape(t["term"]), re.IGNORECASE)
         if pat.search(out):
             out = pat.sub(forms[rng.randrange(len(forms))], out, count=1)
     return out

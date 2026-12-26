@@ -11,7 +11,6 @@ env var at import time, and this file must not race the other files' temp-DB
 setup (test_runtime.py pattern). DB assertions are scoped to ids created here,
 so whichever temp DB the process is bound to works.
 """
-import hashlib
 import io
 import json
 
@@ -28,7 +27,8 @@ SPEC_DOC = {"schema_version": 1, "spec_id": "byok-spec",
 
 
 def client():
-    import os, tempfile
+    import os
+    import tempfile
     os.environ["DATABASE_URL"] = f"sqlite:///{tempfile.mkdtemp()}/t.db"
     from app.main import app
     return TestClient(app)
@@ -68,10 +68,11 @@ def _pipeline(c, name):
     r = c.post("/v1/projects", json={"name": name})
     assert r.status_code == 201, r.text
     pid = r.json()["id"]
-    seeds = "\n".join(["where is my order 12345 it is very late",
-                       "my order 12345 has still not arrived",
-                       "I want a refund for order 55555",
-                       "refund status for my order 55555 please"])
+    seeds = "\n".join([  # noqa: FLY002 — a joined list of one-per-line seeds reads better than an f-string with embedded \n
+        "where is my order 12345 it is very late",
+        "my order 12345 has still not arrived",
+        "I want a refund for order 55555",
+        "refund status for my order 55555 please"])
     r = c.post(f"/v1/projects/{pid}/seeds",
                files={"file": ("seeds.txt", io.BytesIO(seeds.encode()))})
     assert r.status_code == 201, r.text
@@ -86,6 +87,7 @@ def _pipeline(c, name):
 
 def test_openrouter_provider_mapping_and_attribution_headers(monkeypatch):
     import httpx
+
     from app.core import llm
     from app.core.llm import OpenAICompatProvider
 

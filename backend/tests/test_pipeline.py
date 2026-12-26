@@ -1,7 +1,7 @@
 """Pipeline smoke tests: ingest, anonymize, analyze, spec compiler, transforms, mock LLM."""
-from app.core import analyze, anonymize, ingest, llm, spec_compiler, transforms
-from app.core.spec_compiler import compile_assertions, compile_constraints, validate_spec
+from app.core import analyze, anonymize, ingest, llm, transforms
 from app.core.demo import DEMO_SPEC
+from app.core.spec_compiler import compile_assertions, compile_constraints, validate_spec
 
 
 def test_ingest_jsonl_dedup_and_rejects():
@@ -54,7 +54,7 @@ def test_mock_llm_deterministic():
 
 def test_spec_compiler():
     doc = DEMO_SPEC
-    errors, warnings = validate_spec(doc)
+    errors, _warnings = validate_spec(doc)
     assert not errors
     c = compile_constraints(doc)
     assert "MUST INCLUDE" in c and "TONE" in c

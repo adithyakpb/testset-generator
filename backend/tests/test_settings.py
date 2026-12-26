@@ -11,7 +11,8 @@ from fastapi.testclient import TestClient
 
 
 def client():
-    import os, tempfile
+    import os
+    import tempfile
     os.environ["DATABASE_URL"] = f"sqlite:///{tempfile.mkdtemp()}/t.db"
     from app.main import app
     return TestClient(app).__enter__()  # enter ctx so startup (init_db; demo seed only if SEED_DEMO) runs
@@ -54,6 +55,7 @@ def test_schema_defaults():
 def test_schema_rejects_unknown_keys():
     import pytest
     from pydantic import ValidationError
+
     from app.settings_schema import ProjectSettings
     with pytest.raises(ValidationError):
         ProjectSettings.model_validate({"bogus_group": {}})

@@ -87,11 +87,12 @@ def build_demo_project(db, name: str = DEMO_PROJECT_NAME):
     fresh install can generate immediately; POST /v1/demo-project enqueues
     anonymize only and lets the UI chain analyze (the §8.1 runner guard fails
     an early analyze job outright — see routers.create_demo_project)."""
-    from ..db import Project, ResponseSpec, SeedRecord, UploadReject, id as new_id
+    import json as _json
+
+    from ..db import Project, ResponseSpec, SeedRecord, UploadReject
+    from ..db import id as new_id
     from .crypto import encrypt
     from .ingest import parse_upload
-
-    import json as _json
 
     pid = new_id("proj")
     project = Project(id=pid, name=name, settings={"default_cmd": 0.35, "preset": "moderate"})
@@ -126,7 +127,8 @@ def seed_demo(db) -> str:
     — an accepted cost of explicitly asking for the demo dataset."""
     from sqlalchemy import select
 
-    from ..db import Job, Project, id as new_id
+    from ..db import Job, Project
+    from ..db import id as new_id
 
     existing = db.scalar(select(Project).where(Project.name == BOOT_DEMO_NAME))
     if existing:

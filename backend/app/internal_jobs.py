@@ -52,8 +52,8 @@ Audience must equal the service URL (CLOUD_RUN_SERVICE_URL) — the same value
 the enqueue path sets on the task. Any failure is a 401; we never fall back
 to an unverified run.
 """
-    from google.oauth2 import id_token as google_id_token
     from google.auth.transport import requests as google_requests
+    from google.oauth2 import id_token as google_id_token
 
     audience = _service_url()
     if not audience or not authorization.startswith("Bearer "):
@@ -61,7 +61,7 @@ to an unverified run.
     token = authorization.removeprefix("Bearer ").strip()
     try:
         google_id_token.verify_oauth2_token(token, google_requests.Request(), audience)
-    except Exception as e:  # noqa: BLE001 — any verification failure rejects
+    except Exception as e:
         raise HTTPException(401, f"OIDC verification failed: {e}") from e
 
 
@@ -131,5 +131,5 @@ are logged, never raised: the poller fallback covers them.
         ))
         client.create_task(parent=parent, task=task)
         log.info("enqueued Cloud Task for job %s", job_id)
-    except Exception:  # noqa: BLE001 — poller fallback covers this
+    except Exception:
         log.exception("cloud tasks enqueue failed for job %s (poller fallback)", job_id)

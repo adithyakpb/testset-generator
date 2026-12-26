@@ -37,7 +37,7 @@ try:  # optional detection engine (`nlp` extra); never required for install/runt
     import presidio_analyzer  # noqa: F401
 
     PRESIDIO_AVAILABLE = True
-except Exception:  # pragma: no cover
+except Exception:  # pragma: no cover  # noqa: BLE001
     PRESIDIO_AVAILABLE = False
 
 # Presidio entity type -> surrogate kind ("DATE" is the pre-2.0 name).
@@ -74,7 +74,7 @@ def _get_analyzer():
         engine = AnalyzerEngine()  # loads en_core_web_sm; raises if not downloaded
         supported = set(engine.get_supported_entities(language="en"))
         _analyzer = (engine, [e for e in _PRESIDIO_KINDS if e in supported])
-    except Exception:  # pragma: no cover - only exercisable with the nlp extra
+    except Exception:  # pragma: no cover - only exercisable with the nlp extra  # noqa: BLE001
         _analyzer_failed = True  # degrade to regex silently
         _analyzer = None
     return _analyzer
@@ -126,7 +126,7 @@ def _month_fake(real: str, h: bytes) -> str:
 def _date_fake(real: str, h: bytes) -> str:
     """Date-shaped fake: same layout (component order, separators, padding),
     new plausible values."""
-    d = lambda i: h[i % len(h)]  # noqa: E731
+    d = lambda i: h[i % len(h)]
     m = re.fullmatch(r"(\d{4})([/-])(\d{1,2})([/-])(\d{1,2})", real)
     if m:  # ISO: year-month-day
         year, month, day = 1950 + d(2) % 76, 1 + d(3) % 12, 1 + d(4) % 28
@@ -134,7 +134,7 @@ def _date_fake(real: str, h: bytes) -> str:
                 f"{m.group(4)}{day:0{len(m.group(5))}d}")
     m = re.fullmatch(r"(\d{1,2})([/-])(\d{1,2})([/-])(\d{2,4})", real)
     if m:  # d/m/y or m/d/y — mirror whichever reading the original implies
-        a, b = int(m.group(1)), int(m.group(3))
+        _first, b = int(m.group(1)), int(m.group(3))
         day, month = 1 + d(3) % 28, 1 + d(4) % 12
         first, second = (month, day) if b > 12 else (day, month)
         year = f"{d(5) % 100:0{len(m.group(5))}d}" if len(m.group(5)) == 2 \

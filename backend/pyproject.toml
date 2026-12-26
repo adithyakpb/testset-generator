@@ -17,12 +17,17 @@ dependencies = [
     "google-auth>=2.0",          # OIDC token verification (internal job runner)
     "google-cloud-tasks>=2.16",  # Cloud Tasks push enqueue (lazy import, pure python)
     "pyyaml>=6.0",
-    "pytest>=8.0",
 ]
 
+[project.optional-dependencies]
+# Test/lint tooling — NOT runtime deps (audit: pytest was a runtime dependency).
+dev = [
+    "pytest>=8.0",
+    "pytest-cov>=4.1",
+    "ruff>=0.6",
+]
 # Heavy optional engines for the realism/analysis pipeline (design 05, RESEARCH §2.x).
 # Code must guard every import and degrade to the pure-python fallbacks (pattern: anonymize.py).
-[project.optional-dependencies]
 nlp = [
     "keybert>=1.0",                # lexicon extraction with MMR diversity
     "model2vec>=0.4",              # cheap static embeddings for KeyBERT/clustering
@@ -37,5 +42,31 @@ nlp = [
 requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
+# Explicit package discovery: the flat layout also contains top-level `data/`
+# and `alembic/` directories, which auto-discovery mistakes for import
+# packages ("Multiple top-level packages discovered in a flat-layout") —
+# only `app` (and its subpackages) is importable/shipped.
+[tool.setuptools.packages.find]
+include = ["app*"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py310"
+
+[tool.ruff.lint]
+# Ruff 0.17's default set (pycodestyle subset + pyflakes + isort + bandit +
+# flynt + pyupgrade + simplify + ruff + bugbear-B008) is kept in full, plus
+# the rest of the bugbear family (B905 zip-strict, B904 raise-from, ...).
+# The gate is only worth having if it is the strict one. B008 is ignored
+# deliberately — `Depends(...)` in parameter defaults is the FastAPI
+# injection idiom, not a mutable-default bug.
+extend-select = ["B"]
+ignore = ["B008"]
+
+[tool.ruff.lint.per-file-ignores]
+# Tests legitimately assert on stub-exception behaviour and re-import across
+# test boundaries.
+"tests/*" = ["B011"]

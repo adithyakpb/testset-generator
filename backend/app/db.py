@@ -3,9 +3,21 @@ DATABASE_URL env swaps to Postgres later (pgvector skipped; embeddings as JSON).
 import os
 from pathlib import Path
 
-from sqlalchemy import JSON, Boolean, Column, DateTime, Float, ForeignKey, Integer, String, Text, create_engine, text
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    Column,
+    DateTime,
+    Float,
+    ForeignKey,
+    Integer,
+    String,
+    Text,
+    create_engine,
+    event,
+    text,
+)
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
-from sqlalchemy import event
 
 DATABASE_URL = os.environ.get("DATABASE_URL", "sqlite:///./data/testset.db")
 os.makedirs("data", exist_ok=True)
@@ -204,8 +216,9 @@ def init_db() -> None:
     """
     url = os.environ.get("DATABASE_URL", DATABASE_URL)
     if url.startswith("postgres"):
-        from alembic import command
         from alembic.config import Config
+
+        from alembic import command
 
         cfg = Config(str(_ALEMBIC_INI))
         cfg.set_main_option("script_location", str(_ALEMBIC_DIR))
