@@ -35,29 +35,35 @@ concurrency:
 
 env:
   REGION: ${{ secrets.GCP_REGION || 'us-central1' }}
-  # secrets can't be read in job-level `if:` directly — expose via env context
+  # secrets can't be read in job-level `if:` (only github/needs/vars/inputs
+  # contexts are allowed there), but step-level `if:` does allow env — so the
+  # gate lives on each step below. GCP_CONFIGURED is 'false' when the secret
+  # is unset, which skips every step (run shows success, no-op).
   GCP_CONFIGURED: ${{ secrets.GCP_SA_KEY != '' }}
 
 jobs:
   deploy:
     runs-on: ubuntu-latest
-    # Gate on secrets: skip (success, no-op) when GCP is not configured.
-    if: env.GCP_CONFIGURED == 'true'
     steps:
       - uses: actions/checkout@v7
+        if: env.GCP_CONFIGURED == 'true'
 
       - name: Authenticate to GCP
+        if: env.GCP_CONFIGURED == 'true'
         uses: google-github-actions/auth@v3
         with:
           credentials_json: ${{ secrets.GCP_SA_KEY }}
 
       - name: Set up Cloud SDK
+        if: env.GCP_CONFIGURED == 'true'
         uses: google-github-actions/setup-gcloud@v3
 
       - name: Docker auth to Artifact Registry
+        if: env.GCP_CONFIGURED == 'true'
         run: gcloud auth configure-docker ${REGION}-docker.pkg.dev --quiet
 
       - name: Build & push image
+        if: env.GCP_CONFIGURED == 'true'
         run: |
           IMAGE="${REGION}-docker.pkg.dev/${{ secrets.GCP_PROJECT }}/testset-generator/api"
           docker build -t "$IMAGE:latest" -t "$IMAGE:${{ github.sha }}" ./backend
@@ -65,6 +71,7 @@ jobs:
           docker push "$IMAGE:${{ github.sha }}"
 
       - name: Deploy to Cloud Run
+        if: env.GCP_CONFIGURED == 'true'
         run: |
           gcloud run deploy "${{ secrets.GCP_RUN_SERVICE }}" \
             --image "${REGION}-docker.pkg.dev/${{ secrets.GCP_PROJECT }}/testset-generator/api:${{ github.sha }}" \
