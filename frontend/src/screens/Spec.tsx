@@ -136,6 +136,9 @@ export default function Spec() {
         /* corrupted draft — fall back to the server copy */
       }
     }
+    // Deliberate external-source sync: start the draft from the server copy or
+    // a restored localStorage draft once the fetch settles (see comment above).
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     setDraft(structuredClone(stored ?? specQ.data ?? defaultSpec()));
   }, [specQ.data, specQ.isLoading, draft, draftKey]);
 

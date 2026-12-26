@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type TestCase } from "../api";
@@ -206,11 +206,11 @@ export default function Review() {
     },
   });
 
-  const openReject = (id: string) => {
+  const openReject = useCallback((id: string) => {
     rejectMut.reset();
     setRejectReason("");
     setRejectingId(id);
-  };
+  }, [rejectMut]);
 
   const confirmReject = () => {
     if (rejectingId === null) return;
@@ -264,7 +264,9 @@ export default function Review() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [filtered, selIdxEff, rejectingId, bulkOpen, bulkRunning]);
+    // exhaustive-deps correctness: approveMut/openReject are captured by the
+    // handler; re-subscribing one window listener is cheap.
+  }, [filtered, selIdxEff, rejectingId, bulkOpen, bulkRunning, approveMut, openReject]);
 
   // Bulk approve: one api call per pending case in the filtered list, then a
   // single ["cases"] invalidation for the whole batch.

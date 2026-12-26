@@ -253,6 +253,9 @@ export default function Settings() {
 
   useEffect(() => {
     if (settings.data && !draft) {
+      // Deliberate query→state sync: seed the editable draft from the server
+      // copy exactly once, when it first arrives (draft is null until then).
+      // eslint-disable-next-line react-hooks/set-state-in-effect
       setDraft(structuredClone(settings.data.resolved));
       setBaseline(structuredClone(settings.data.resolved));
     }

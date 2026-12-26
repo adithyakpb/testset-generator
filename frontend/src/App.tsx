@@ -171,6 +171,9 @@ export default function App() {
         setPhase("unreachable");
       });
   }, []);
+  // boot is an imperative "probe the API on mount and on retry" action; the
+  // setState calls are the point of the effect, not a render cascade.
+  // eslint-disable-next-line react-hooks/set-state-in-effect
   useEffect(boot, [boot]);
 
   if (phase === "loading") return <div style={{ padding: 40, color: "var(--muted)" }}>Connecting to API…</div>;
