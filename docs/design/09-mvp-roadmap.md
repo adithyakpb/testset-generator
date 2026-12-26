@@ -46,7 +46,7 @@ list; **Later** = §9.3.
 
 | Deferred | Source | Target | Rationale |
 |---|---|---|---|
-| Session auth, `users` table, two roles, `AUTH_DISABLED` | §8.1, §8.6 | v1.x | demo runs single-tenant; the frontend "role" toggle is a local stand-in until self-host needs real users |
+| Session auth, `users` table, two roles, `AUTH_DISABLED` | §8.1, §8.6 | v1.x | ~~demo runs single-tenant~~ **partially shipped 2026-12-26**: opt-in static API-key auth (`API_KEY` env → `X-API-Key`/Bearer gate on `/v1/*`, see commit 00d1369). Still deferred: real `users` table, per-user roles, session auth |
 | Test-case revisions (edits create a revision; never silently overwritten) | §4.1, design/03 §3.3 | v1.x | needs a `test_case_revisions` table + review write path; review edits currently mutate cases in place |
 | Jobs cancel + `partial` artifacts | §2.2, §4.5, §8.4 | v1.x | the `partial` status exists in the schema but nothing sets it; needs a cancel flag checked between steps |
 | Pagination (`?limit&cursor`) + RFC 7807 `problem+json` error shape | §4.1, §8.4 | v1.x | list endpoints are unbounded and errors use FastAPI's `{"detail"}` shape — fine at demo scale, not at self-host scale |
@@ -66,6 +66,11 @@ provider (free-model default `google/gemma-4-26b-a4b-it:free`), and
 deterministic degradation (`llm_mode="off"`) when no key exists anywhere —
 resolving §9.5 open question #7 in favor of "own keys alongside every
 provider".
+
+**Shipped from this ledger (2026-12-26):** opt-in static API-key auth —
+SHIPPED as `API_KEY` env → header gate on the `/v1` surface (commit 00d1369;
+see the updated row above). Real session auth / `users` table / roles remain
+deferred to v1.x.
 
 ## 9.4 Sequencing rationale
 
