@@ -44,7 +44,7 @@ jobs:
     # Gate on secrets: skip (success, no-op) when GCP is not configured.
     if: env.GCP_CONFIGURED == 'true'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Authenticate to GCP
         uses: google-github-actions/auth@v3
