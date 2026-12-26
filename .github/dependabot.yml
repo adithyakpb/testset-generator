@@ -21,6 +21,12 @@ updates:
       minor-and-patch:
         patterns: ["*"]
         update-types: ["minor", "patch"]
+    ignore:
+      # typescript-eslint@8.77.0 (latest) caps its typescript peer at <6.1.0,
+      # so TS 7 majors can't resolve alongside the lint stack. Revisit when
+      # typescript-eslint supports TS 7.
+      - dependency-name: typescript
+        update-types: ["version-update:semver-major"]
 
   - package-ecosystem: npm
     directory: /cloudflare
