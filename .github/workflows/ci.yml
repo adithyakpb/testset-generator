@@ -50,9 +50,13 @@ jobs:
           VITE_API_URL: ""   # same-origin /api build (real mode; VITE_DEMO unset)
 
   # The Workers migration (cloudflare/): workflow step-logic tests run under
-  # the workerd pool — which Docker-builds the pipeline container image from
-  # wrangler.jsonc, so this job also validates that image builds — plus the
-  # workerd API tests and the worker typecheck. None of these ran in CI before.
+  # the workerd pool, plus the workerd API tests and the worker typecheck.
+  # None of these ran in CI before. The pool is configured with inline
+  # miniflare options (cloudflare/vitest.config.ts) — NOT the wrangler config
+  # path — because wrangler.jsonc declares a Containers binding and workerd
+  # Docker-builds that image at startup (~GBs of NLP wheels; it blew vitest's
+  # pool-startup timeout on cold runners). The tests mock the container DO
+  # anyway; the image is built and validated by `wrangler deploy`.
   cloudflare:
     runs-on: ubuntu-latest
     defaults:
@@ -66,10 +70,6 @@ jobs:
           cache: npm
           cache-dependency-path: cloudflare/package-lock.json
       - run: npm ci
-      # The workerd pool Docker-builds container/Dockerfile (wrangler.jsonc
-      # containers binding); that image COPYs .stage/, which only the
-      # prebuild/predeploy scripts populate — npm test does not run them.
-      - run: sh container/stage_backend.sh
       - run: npm test                                  # workflow tests (workerd pool)
       - run: npx vitest run --config vitest.api.config.ts  # API tests (workerd, D1 stubbed)
       - run: npm run typecheck
