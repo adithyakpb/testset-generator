@@ -106,8 +106,12 @@ def test_allow_list_suppresses_matches():
     assert "a@b.com" in out and "Priya" in out and "45001" in out
     assert spans == []
     out2, spans2 = anonymize.detect_and_anonymize(
-        "name: Priya from Pune", s, allow_list=["priya"])
-    assert "Priya" in out2 and spans2 == []
+        "name: Priya from Pune", s, allow_list=["priya", "pune"])
+    # "pune" is allow-listed too: with presidio installed the NER path
+    # legitimately detects it as a location, and the allow-list must suppress
+    # it exactly like the regex path's (non-)detection — spans stay empty in
+    # both environments.
+    assert "Priya" in out2 and "Pune" in out2 and spans2 == []
 
 
 def test_order_ids_only_when_labeled():

@@ -123,6 +123,11 @@ def _nlpaug_word(word: str, seed: int) -> str | None:
             _np.random.set_state(np_state)
         if isinstance(out, list):
             out = out[0] if out else None
+        if isinstance(out, str):
+            # KeyboardAug can inject whitespace into a space-free token ("rrf
+            # Tnd"); the pure-python path never changes word count, so neither
+            # should this — the invariant must hold with or without the extra.
+            out = "".join(out.split())
         return out if isinstance(out, str) else None
     except Exception:  # noqa: BLE001
         return None

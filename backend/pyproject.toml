@@ -29,7 +29,7 @@ dev = [
 # Heavy optional engines for the realism/analysis pipeline (design 05, RESEARCH §2.x).
 # Code must guard every import and degrade to the pure-python fallbacks (pattern: anonymize.py).
 nlp = [
-    "keybert>=1.0",                # lexicon extraction with MMR diversity
+    "keybert>=0.9",                 # lexicon extraction with MMR diversity (latest is 0.9.x — ">=1.0" never resolved)
     "model2vec>=0.4",              # cheap static embeddings for KeyBERT/clustering
     "spacy>=3.7",                  # NER (needs en_core_web_sm at runtime)
     "scikit-learn>=1.3",           # HDBSCAN clustering + TF-IDF fallback vectors
