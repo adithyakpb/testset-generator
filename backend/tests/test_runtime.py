@@ -320,8 +320,35 @@ def test_crypto_roundtrip_and_degradation(monkeypatch):
 
     # a plaintext stored while cryptography was missing decrypts fine later
     monkeypatch.setattr(crypto, "Fernet", RealFernet)
-    assert crypto.decrypt(raw) == raw  # passthrough, never raises
+    assert crypto.decrypt(raw) == raw  # legacy plaintext passes through, never raises
 
-    # stale key: graceful passthrough instead of a crash
+    # stale key: a value that is STRUCTURALLY a Fernet token but fails
+    # authentication raises loudly — never silently served as "plaintext"
+    # (audit: fail-open crypto was the highest-severity finding)
     monkeypatch.setenv("SECRET_KEY", "a-different-secret")
-    assert crypto.decrypt(token) == token
+    with pytest.raises(crypto.CryptoError):
+        crypto.decrypt(token)
+    # ...while a non-token value (legacy plaintext) still passes through
+    assert crypto.decrypt(raw) == raw
+
+
+def test_assert_secure_config_production_gate(monkeypatch):
+    """ENVIRONMENT=production refuses to boot on an unset/weak SECRET_KEY or a
+    missing cryptography stack; every other environment is untouched."""
+    from app.core import crypto
+
+    monkeypatch.setenv("ENVIRONMENT", "production")
+    monkeypatch.setenv("SECRET_KEY", "change-me-in-production")  # the compose placeholder
+    with pytest.raises(RuntimeError, match="refusing to boot"):
+        crypto.assert_secure_config()
+
+    monkeypatch.setenv("SECRET_KEY", "a-real-long-random-secret-value")
+    crypto.assert_secure_config()  # no raise: the gate is satisfied
+
+    monkeypatch.delenv("SECRET_KEY")  # unset falls back to the dev constant
+    with pytest.raises(RuntimeError, match="refusing to boot"):
+        crypto.assert_secure_config()
+
+    # non-production environments never gate (dev/CI convenience)
+    monkeypatch.delenv("ENVIRONMENT")
+    crypto.assert_secure_config()

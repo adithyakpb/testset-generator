@@ -89,7 +89,7 @@ def test_health_ok_when_db_answered(fresh_boot, monkeypatch):
         assert r.json() == {"ok": True, "db": "up"}
 
 
-def test_health_503_with_detail_when_db_unreachable(fresh_boot, monkeypatch):
+def test_health_503_when_db_unreachable(fresh_boot, monkeypatch):
     import app.main as main_mod
     monkeypatch.delenv("SEED_DEMO", raising=False)
 
@@ -108,4 +108,6 @@ def test_health_503_with_detail_when_db_unreachable(fresh_boot, monkeypatch):
     assert r.status_code == 503
     body = r.json()
     assert body["ok"] is False and body["db"] == "down"
-    assert "db unreachable" in body["detail"]
+    # the failure detail is logged server-side, NOT returned: exception strings
+    # can carry the DB URL (credentials) and /health is unauthenticated
+    assert "detail" not in body
